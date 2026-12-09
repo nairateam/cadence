@@ -1,26 +1,187 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-paper: #f4f0e8;
+  --color-surface: #fffdf9;
+  --color-ink: #1b1916;
+  --color-ink-2: #6e675d;
+  --color-ink-3: #a39b8f;
+  --color-line: #e4ddd0;
+  --color-well: #e9e3d8;
+  --color-accent: #3b36c4;
+  --color-accent-soft: #e7e5fa;
+  --color-highlight: #f6dfa0;
+  --color-night: #14120f;
+  --color-night-2: #221f1a;
+  --color-amber: #f2b544;
+  --color-success: #2f7a4f;
+  --color-success-soft: #e3efe6;
+  --color-clay: #b5532e;
+  --color-clay-soft: #f6e2d8;
+
+  --font-sans: var(--font-geist);
+  --font-serif: var(--font-literata);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  background: #ede8de;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist), system-ui, sans-serif;
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+
+.pt-safe {
+  padding-top: max(env(safe-area-inset-top), 12px);
+}
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom), 12px);
+}
+
+.press {
+  transition:
+    transform 160ms ease,
+    background-color 200ms ease,
+    opacity 200ms ease;
+}
+.press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.fade-up {
+  animation: fade-up 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.sheet {
+  animation: sheet-up 340ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.scrim {
+  animation: scrim-in 240ms ease both;
+}
+
+@keyframes eq {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.eq > span {
+  animation: eq 900ms ease-in-out infinite;
+  transform-origin: center;
+}
+.eq > span:nth-child(2) {
+  animation-delay: -300ms;
+}
+.eq > span:nth-child(3) {
+  animation-delay: -600ms;
+}
+
+/* Reader */
+.reader-text p {
+  transition:
+    color 500ms ease,
+    opacity 500ms ease;
+}
+.reader-text mark {
+  background: color-mix(in srgb, var(--color-highlight) 70%, transparent);
+  color: inherit;
+  border-radius: 4px;
+  padding: 0.05em 0.1em;
+  margin: 0 -0.1em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.theme-night .reader-text mark {
+  background: color-mix(in srgb, var(--color-amber) 30%, transparent);
+}
+
+input[type="range"].slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 24px;
+  background: transparent;
+}
+input[type="range"].slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--color-ink) var(--fill, 50%), var(--color-line) var(--fill, 50%));
+}
+input[type="range"].slider::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--color-line);
+}
+input[type="range"].slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--color-ink);
+}
+input[type="range"].slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -9px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid var(--color-line);
+  box-shadow: 0 2px 6px rgb(27 25 22 / 0.18);
+}
+input[type="range"].slider::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1px solid var(--color-line);
+  box-shadow: 0 2px 6px rgb(27 25 22 / 0.18);
+}
+.theme-night .now-tag {
+  background: rgb(242 181 68 / 0.14);
+  color: var(--color-amber);
 }
