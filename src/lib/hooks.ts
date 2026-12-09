@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { getBook, getBooks, onBooksChanged } from "./db";
-import type { Book } from "./types";
+import type { Book, Engine } from "./types";
+import { hasDeviceVoice } from "./deviceVoice";
 import { useApiKey } from "./prefs";
 import { TTS_MOCK } from "./voices";
 
@@ -44,7 +45,10 @@ export function useBookId() {
   return useSearchParams().get("id") ?? "";
 }
 
-/** True when narration can be recorded (an OpenAI key is saved on this device). */
-export function useVoiceReady() {
-  return Boolean(useApiKey()) || TTS_MOCK;
+/** True when the given engine can narrate on this device. */
+export function useVoiceReady(engine: Engine = "openai") {
+  const key = useApiKey();
+  if (engine === "kokoro") return true;
+  if (engine === "device") return hasDeviceVoice();
+  return Boolean(key) || TTS_MOCK;
 }

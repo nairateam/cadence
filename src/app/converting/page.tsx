@@ -7,6 +7,7 @@ import { useBook, useBookId } from "@/lib/hooks";
 import { getSegMetas, segKey } from "@/lib/db";
 import { fmtClock, fmtDuration, spokenIndexes } from "@/lib/text";
 import { NARRATORS } from "@/lib/voices";
+import { useKokoroModel } from "@/lib/kokoro";
 import type { SegMeta } from "@/lib/types";
 import { useConverter } from "@/components/ConverterProvider";
 import { IconButton, Ring, cx } from "@/components/ui";
@@ -18,6 +19,7 @@ export default function ConvertingPage() {
   const converter = useConverter();
   const [metas, setMetas] = useState<Record<string, SegMeta>>({});
   const [notify, setNotify] = useState(false);
+  const model = useKokoroModel();
 
   useEffect(() => {
     getSegMetas(id).then((list) => setMetas(Object.fromEntries(list.map((m) => [m.key, m]))));
@@ -41,6 +43,7 @@ export default function ConvertingPage() {
   const failed = book.status === "error" || Boolean(progress?.error);
   const secondsLeft = progress?.secondsLeft ?? ((total - done) * 5) / 3;
   const narrator = NARRATORS[book.options.voice].name;
+  const downloading = model.status === "downloading" && !ready && !failed ? model : null;
 
   const chapters = book.chapters.map((c, ci) => {
     const idx = spokenIndexes(c, book.options);
@@ -76,12 +79,20 @@ export default function ConvertingPage() {
           <Ring value={frac}>
             <span className="font-serif text-5xl font-medium tracking-[-0.03em]">{Math.round(frac * 100)}%</span>
             <span className="text-[13px] text-ink-2">
-              {ready ? fmtDuration(book.durationSec) : failed ? "paused" : `about ${fmtDuration(secondsLeft)} left`}
+              {ready
+                ? fmtDuration(book.durationSec)
+                : failed
+                  ? "paused"
+                  : downloading
+                    ? `voice ${Math.round(downloading.loaded / 1e6)} / ${Math.round((downloading.total || 92e6) / 1e6)} MB`
+                    : progress?.secondsLeft !== undefined || book.options.engine === "openai"
+                      ? `about ${fmtDuration(secondsLeft)} left`
+                      : "starting…"}
             </span>
           </Ring>
           <div className="flex flex-col items-center gap-2 text-center">
             <h1 className="font-serif text-[28px] font-semibold tracking-[-0.02em]">
-              {ready ? "Your audiobook is ready" : failed ? "Recording paused" : `${narrator} is recording`}
+              {ready ? "Your audiobook is ready" : failed ? "Recording paused" : downloading ? `Getting ${narrator}’s voice` : `${narrator} is recording`}
             </h1>
             <p className="max-w-[300px] text-sm leading-[1.45] text-ink-2">
               {ready

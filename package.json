@@ -7,16 +7,19 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "postinstall": "node scripts/copy-pdf-worker.mjs",
-    "predev": "node scripts/copy-pdf-worker.mjs",
-    "prebuild": "node scripts/copy-pdf-worker.mjs",
+    "postinstall": "node scripts/copy-vendor.mjs",
+    "predev": "node scripts/copy-vendor.mjs",
+    "prebuild": "node scripts/copy-vendor.mjs",
     "typecheck": "tsc --noEmit",
     "postbuild": "node scripts/fix-export-segments.mjs"
   },
   "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "idb": "^8.0.4",
+    "kokoro-js": "1.2.1",
     "lucide-react": "^1.89.0",
     "next": "16.5.1",
+    "onnxruntime-web": "1.22.0-dev.20250409-89f8206ba4",
     "pdfjs-dist": "^6.5.438",
     "react": "19.3.1",
     "react-dom": "19.3.1"

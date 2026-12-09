@@ -3,10 +3,11 @@
 import { useEffect, useState } from "react";
 import { CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, Trash2, X } from "lucide-react";
 import { deleteEverything, storageEstimate } from "@/lib/db";
-import { removeFromDictionary, saveApiKey, useApiKey, useDictionary } from "@/lib/prefs";
+import { removeFromDictionary, saveApiKey, saveEnginePrefs, useApiKey, useDictionary, useEnginePrefs } from "@/lib/prefs";
 import { TTS_MOCK, verifyApiKey } from "@/lib/voices";
+import { KOKORO_SIZE_MB, checkKokoroDownloaded, deleteKokoroModel, kokoroVariantChanged, loadKokoro, useKokoroModel, useKokoroSpeed } from "@/lib/kokoro";
 import { usePlayer } from "@/components/PlayerProvider";
-import { Spinner, TabBar } from "@/components/ui";
+import { ProgressBar, Segmented, Spinner, Switch, TabBar } from "@/components/ui";
 
 export default function SettingsPage() {
   const dict = useDictionary();
@@ -33,6 +34,8 @@ export default function SettingsPage() {
           <p className="text-[13px] text-ink-2">Cadence</p>
           <h1 className="font-serif text-[34px] leading-tight font-semibold tracking-[-0.02em]">Settings</h1>
         </header>
+
+        <KokoroCard />
 
         <ApiKeyCard />
 
@@ -100,7 +103,7 @@ function ApiKeyCard() {
 
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-[13px] font-semibold text-ink-2">Voice engine</h2>
+      <h2 className="text-[13px] font-semibold text-ink-2">OpenAI voices (optional, paid)</h2>
       <div className="flex flex-col gap-3.5 rounded-[18px] border border-line bg-surface p-4">
         <div className="flex items-start gap-3">
           {saved || TTS_MOCK ? (
@@ -168,6 +171,87 @@ function ApiKeyCard() {
               Remove key
             </button>
           )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function KokoroCard() {
+  const model = useKokoroModel();
+  const prefs = useEnginePrefs();
+  const sizeMb = KOKORO_SIZE_MB[prefs.kokoro];
+  const speed = useKokoroSpeed();
+  useEffect(() => {
+    checkKokoroDownloaded();
+  }, []);
+  const total = model.status === "downloading" ? model.total || sizeMb * 1e6 : 0;
+
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="text-[13px] font-semibold text-ink-2">Free on-device voice</h2>
+      <div className="flex flex-col gap-3 rounded-[18px] border border-line bg-surface p-4">
+        <div className="flex items-start gap-3">
+          {model.status === "ready" ? (
+            <CircleCheck size={18} className="mt-px shrink-0 text-success" />
+          ) : (
+            <CircleAlert size={18} className="mt-px shrink-0 text-ink-3" />
+          )}
+          <div className="flex-1 text-[13px] leading-snug">
+            <p className="font-semibold">
+              {model.status === "ready" ? "Voice downloaded" : model.status === "downloading" ? "Downloading voice…" : "Not downloaded yet"}
+            </p>
+            <p className="mt-0.5 text-ink-2">
+              Kokoro runs on this phone: free, private and offline once downloaded (about {sizeMb} MB).
+              {model.status === "ready" && model.device === "webgpu" ? " Using the graphics chip for speed." : ""}
+            </p>
+          </div>
+        </div>
+        <Segmented
+          value={prefs.kokoro}
+          onChange={(v) => {
+            saveEnginePrefs({ kokoro: v });
+            kokoroVariantChanged();
+          }}
+          options={[
+            { value: "fp32", label: `Full · ${KOKORO_SIZE_MB.fp32} MB` },
+            { value: "q8", label: `Lite · ${KOKORO_SIZE_MB.q8} MB` },
+          ]}
+        />
+        <p className="-mt-1 text-xs leading-snug text-ink-3">
+          Full records about twice as fast (more on phones with WebGPU). Lite saves data but records slowly.
+        </p>
+        {model.status === "downloading" && <ProgressBar value={model.loaded / total} color="bg-accent" height={4} />}
+        {speed !== null && (
+          <p className="text-xs leading-snug text-ink-2">
+            Measured on this phone:{" "}
+            {speed <= 1
+              ? "records faster than you listen."
+              : `1 minute of audio takes about ${speed < 10 ? speed.toFixed(1) : Math.round(speed)} minutes to record.`}
+          </p>
+        )}
+        {model.status === "error" && <p className="text-[13px] text-clay">{model.message}</p>}
+        <div className="flex items-center gap-3 border-t border-line pt-3">
+          <div className="flex-1 text-[13px] leading-snug">
+            <p className="font-medium">Phone voice fills the gaps</p>
+            <p className="text-xs text-ink-2">If you reach a part that isn’t recorded yet, your phone reads it live.</p>
+          </div>
+          <Switch label="Phone voice fills the gaps" on={prefs.liveFallback} onChange={(v) => saveEnginePrefs({ liveFallback: v })} />
+        </div>
+        <div className="flex justify-end text-[13px]">
+          {model.status === "ready" ? (
+            <button
+              type="button"
+              onClick={() => confirm("Remove the downloaded voice? Books you've already recorded keep their audio.") && deleteKokoroModel()}
+              className="font-semibold text-clay"
+            >
+              Remove voice
+            </button>
+          ) : model.status !== "downloading" ? (
+            <button type="button" onClick={() => loadKokoro().catch(() => undefined)} className="font-semibold text-accent">
+              Download now
+            </button>
+          ) : null}
         </div>
       </div>
     </section>

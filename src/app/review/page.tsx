@@ -7,7 +7,8 @@ import { BookA, Check, ChevronLeft, Pencil, Volume2 } from "lucide-react";
 import { useBook, useVoiceReady, useBookId } from "@/lib/hooks";
 import { getSample, putSample, updateBook } from "@/lib/db";
 import { applyPronunciations, contextFor, pronunciationOptions } from "@/lib/text";
-import { requestSpeech } from "@/lib/voices";
+import { engineOf, synthesize } from "@/lib/voices";
+import { pickDeviceVoice } from "@/lib/deviceVoice";
 import { saveToDictionary } from "@/lib/prefs";
 import type { Book } from "@/lib/types";
 import { IconButton, Spinner, Switch, cx } from "@/components/ui";
@@ -22,7 +23,8 @@ export default function ReviewPage() {
 }
 
 function Review({ book }: { book: Book }) {
-  const configured = useVoiceReady();
+  const engine = engineOf(book.options);
+  const configured = useVoiceReady(engine);
   const router = useRouter();
   const [choices, setChoices] = useState<Record<string, string>>(() => ({ ...book.pronunciations }));
   const [custom, setCustom] = useState<Record<string, string>>({});
@@ -41,12 +43,24 @@ function Review({ book }: { book: Book }) {
     const key = `${word}:${spoken}`;
     setError(null);
     setLoadingKey(key);
+    if (engine === "device") {
+      const u = new SpeechSynthesisUtterance(applyPronunciations(snippet.replace(/…/g, "").replace(/[“”]/g, ""), { [word]: spoken }));
+      const v = pickDeviceVoice();
+      if (v) {
+        u.voice = v;
+        u.lang = v.lang;
+      }
+      u.onend = u.onerror = () => setLoadingKey(null);
+      speechSynthesis.cancel();
+      speechSynthesis.speak(u);
+      return;
+    }
     try {
       const text = applyPronunciations(snippet.replace(/…/g, "").replace(/[“”]/g, ""), { [word]: spoken });
-      const cacheKey = `pron:${book.options.voice}:${text}`;
+      const cacheKey = `pron:${engine}:${book.options.voice}:${text}`;
       let blob = await getSample(cacheKey);
       if (!blob) {
-        blob = await requestSpeech(text, book.options);
+        blob = (await synthesize(text, book.options)).blob;
         await putSample(cacheKey, blob);
       }
       audio.current?.pause();

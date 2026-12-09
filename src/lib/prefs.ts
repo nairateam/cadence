@@ -63,6 +63,7 @@ const prefsStore = createStore<ReaderPrefs>("cadence:reader", DEFAULT_PREFS);
 const dictStore = createStore<Record<string, string>>("cadence:dictionary", {});
 const rateStore = createStore<{ rate: number }>("cadence:rate", { rate: 1 });
 const keyStore = createStore<{ key: string }>("cadence:openai", { key: "" });
+const deviceVoiceStore = createStore<{ uri: string }>("cadence:device-voice", { uri: "" });
 
 export function useReaderPrefs() {
   const prefs = useSyncExternalStore(prefsStore.subscribe, prefsStore.get, () => prefsStore.fallback);
@@ -94,4 +95,22 @@ export const getApiKey = () => keyStore.get().key;
 export const saveApiKey = (key: string) => keyStore.set({ key: key.trim() });
 export function useApiKey() {
   return useSyncExternalStore(keyStore.subscribe, () => keyStore.get().key, () => "");
+}
+
+export const getDeviceVoiceUri = () => deviceVoiceStore.get().uri;
+export const saveDeviceVoiceUri = (uri: string) => deviceVoiceStore.set({ uri });
+export function useDeviceVoiceUri() {
+  return useSyncExternalStore(deviceVoiceStore.subscribe, () => deviceVoiceStore.get().uri, () => "");
+}
+
+export type KokoroVariant = "fp32" | "q8";
+const engineStore = createStore<{ kokoro: KokoroVariant; liveFallback: boolean }>("cadence:engine", {
+  kokoro: "fp32",
+  liveFallback: true,
+});
+export const getEnginePrefs = () => engineStore.get();
+export const saveEnginePrefs = (patch: Partial<{ kokoro: KokoroVariant; liveFallback: boolean }>) =>
+  engineStore.set({ ...engineStore.get(), ...patch });
+export function useEnginePrefs() {
+  return useSyncExternalStore(engineStore.subscribe, engineStore.get, () => engineStore.fallback);
 }

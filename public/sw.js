@@ -1,6 +1,8 @@
 // Cadence offline support: the app shell is cached so it opens without a connection.
 // Books and audio live in IndexedDB and don't go through here.
-const CACHE = "cadence-v1";
+const CACHE = "cadence-v2";
+// The voice engine files are pinned to a package version, so they never change in place.
+const ENGINE_CACHE = "cadence-engine-v1";
 const ROUTES = ["/", "/read", "/listen", "/setup", "/review", "/converting", "/bookmarks", "/settings"];
 const EXTRA = ["/pdf.worker.min.mjs", "/icon.svg", "/icon-192.png", "/icon-512.png", "/manifest.webmanifest"];
 
@@ -33,16 +35,17 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      // Only remove our own old app-shell caches; the voice model (transformers-cache) and shared files must survive updates.
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("cadence-v") && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
 
-async function cacheFirst(request) {
+async function cacheFirst(request, cacheName = CACHE) {
   const hit = await caches.match(request);
   if (hit) return hit;
   const res = await fetch(request);
-  if (res.ok) (await caches.open(CACHE)).put(request, res.clone());
+  if (res.ok) (await caches.open(cacheName)).put(request, res.clone());
   return res;
 }
 
@@ -87,6 +90,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/_next/static/")) return event.respondWith(cacheFirst(request));
+  if (url.pathname.startsWith("/kokoro/")) return event.respondWith(cacheFirst(request, ENGINE_CACHE));
   if (request.mode === "navigate") return event.respondWith(networkFirst(request, "/"));
   event.respondWith(networkFirst(request));
 });

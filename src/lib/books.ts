@@ -6,6 +6,7 @@ import { getDictionary } from "./prefs";
 const COVER_COLORS = ["#2F4A3A", "#B5532E", "#1B1916", "#3B36C4", "#6B4E2E", "#24505E", "#7A2E3A"];
 
 export const DEFAULT_OPTIONS: BookOptions = {
+  engine: "kokoro",
   voice: "amara",
   expressiveness: "natural",
   pauses: true,

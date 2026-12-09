@@ -1,5 +1,7 @@
 export type VoiceId = "amara" | "theo" | "june";
 export type Expressiveness = "calm" | "natural" | "expressive";
+/** kokoro = free on-device AI voice · device = the phone's built-in voice, spoken live · openai = paid API */
+export type Engine = "kokoro" | "device" | "openai";
 
 /** title = the chapter heading itself, spoken first and shown as the big chapter title. */
 export type ParaKind = "title" | "h" | "p" | "caption" | "footnote";
@@ -15,6 +17,8 @@ export interface Chapter {
 }
 
 export interface BookOptions {
+  /** missing on books created before engines existed; treated as kokoro */
+  engine?: Engine;
   voice: VoiceId;
   expressiveness: Expressiveness;
   pauses: boolean;

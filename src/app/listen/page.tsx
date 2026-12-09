@@ -23,7 +23,7 @@ import {
 import { useBook, useBookId } from "@/lib/hooks";
 import { segKey } from "@/lib/db";
 import { fmtClock, fmtDuration, fmtRate, sentenceAt, spokenIndexes, splitSentences } from "@/lib/text";
-import { NARRATORS } from "@/lib/voices";
+import { ENGINES, NARRATORS, engineOf } from "@/lib/voices";
 import type { Book } from "@/lib/types";
 import { usePlayer, type PlayerState } from "@/components/PlayerProvider";
 import { Cover, EqIcon, IconButton, Sheet, Spinner, Waveform, cx } from "@/components/ui";
@@ -88,7 +88,8 @@ export default function ListenPage() {
       for (let j = 0; j < n; j++) {
         const t = it.start + (j / n) * it.duration;
         const b = Math.min(BARS - 1, Math.floor((t / total) * BARS));
-        const v = peaks?.length ? peaks[Math.floor((j / n) * peaks.length)] / 100 : 0.12;
+        // live/unrecorded parts get a gentle pseudo-waveform so the scrubber still reads as speech
+        const v = peaks?.length ? peaks[Math.floor((j / n) * peaks.length)] / 100 : 0.35 + 0.3 * Math.abs(Math.sin(b * 1.7 + j));
         out[b] = Math.max(out[b], v);
       }
     }
@@ -106,7 +107,8 @@ export default function ListenPage() {
     );
   }
 
-  const narrator = NARRATORS[book.options.voice];
+  const engine = engineOf(book.options);
+  const narrator = engine === "device" ? { name: "Phone", desc: ENGINES.device.hint } : NARRATORS[book.options.voice];
   const ch = book.chapters[player.chapter];
   const t = transcript(book, player);
   const { total, elapsed } = player.timeline();
@@ -167,6 +169,8 @@ export default function ListenPage() {
                 <span className="inline-flex items-center gap-1.5 text-amber">
                   <Spinner size={10} /> recording next part
                 </span>
+              ) : player.fallback && player.playing ? (
+                <span className="text-amber">phone voice · {narrator.name} catching up</span>
               ) : (
                 `−${fmtClock(total - elapsed)}`
               )}
@@ -245,9 +249,9 @@ export default function ListenPage() {
             <p className="text-sm text-ink-3">{narrator.desc}</p>
           </div>
           <p className="text-sm leading-relaxed text-paper/70">
-            This book was recorded by {narrator.name} with a{" "}
-            {book.options.expressiveness === "natural" ? "natural" : book.options.expressiveness} delivery
-            {book.options.pauses ? " and natural pauses" : ""}. {fmtDuration(book.durationSec)} recorded so far.
+            {engine === "device"
+              ? "This book is read live by your phone's built-in voice. Pick a different voice, or switch to the free on-device AI voice for a more natural read."
+              : `Recorded by ${narrator.name} (${ENGINES[engine].label}) with a ${book.options.expressiveness} delivery${book.options.pauses ? " and natural pauses" : ""}. ${fmtDuration(book.durationSec)} recorded so far.`}
           </p>
           <Link
             href={`/setup?id=${book.id}`}

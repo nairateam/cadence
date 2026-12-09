@@ -3,16 +3,19 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AudioLines, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Info, KeyRound, Pause, Play, X } from "lucide-react";
+import { AudioLines, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Download, Info, KeyRound, Pause, Play, X } from "lucide-react";
 import { useBook, useVoiceReady, useBookId } from "@/lib/hooks";
 import { clearAudio, getSample, putSample, updateBook } from "@/lib/db";
 import { pendingReview } from "@/lib/books";
 import { countSpoken, estimateCost, estimateSeconds, fmtDuration, splitSentences } from "@/lib/text";
-import { NARRATORS, VOICE_IDS, requestSpeech } from "@/lib/voices";
-import type { Book, BookOptions, VoiceId } from "@/lib/types";
+import { ENGINES, NARRATORS, VOICE_IDS, engineOf, synthesize } from "@/lib/voices";
+import { KOKORO_SIZE_MB, checkKokoroDownloaded, loadKokoro, useKokoroModel } from "@/lib/kokoro";
+import { hasDeviceVoice, pickDeviceVoice, useEnglishVoices } from "@/lib/deviceVoice";
+import { saveDeviceVoiceUri, useDeviceVoiceUri, useEnginePrefs } from "@/lib/prefs";
+import type { Book, BookOptions, Engine, VoiceId } from "@/lib/types";
 import { useConverter } from "@/components/ConverterProvider";
 import { usePlayer } from "@/components/PlayerProvider";
-import { IconButton, Segmented, Spinner, Switch, cx } from "@/components/ui";
+import { IconButton, ProgressBar, Segmented, Spinner, Switch, cx } from "@/components/ui";
 import { NotFound } from "@/components/NotFound";
 
 function sampleText(paras: { kind: string; text: string }[]) {
@@ -34,42 +37,58 @@ export default function SetupPage() {
 }
 
 function Setup({ book }: { book: Book }) {
-  const configured = useVoiceReady();
   const converter = useConverter();
   const player = usePlayer();
   const router = useRouter();
-  const [opts, setOpts] = useState<BookOptions>(book.options);
-  const [sample, setSample] = useState<{ voice: VoiceId; state: "loading" | "playing" } | null>(null);
+  const [opts, setOpts] = useState<BookOptions>(() => ({ ...book.options, engine: engineOf(book.options) }));
+  const engine = engineOf(opts);
+  const configured = useVoiceReady(engine);
+  const model = useKokoroModel();
+  const deviceVoices = useEnglishVoices();
+  const deviceVoiceUri = useDeviceVoiceUri();
+  const [sample, setSample] = useState<{ voice: VoiceId | "device"; state: "loading" | "playing" } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
 
-  useEffect(() => () => audio.current?.pause(), []);
+  useEffect(() => {
+    checkKokoroDownloaded();
+    return () => {
+      audio.current?.pause();
+      if (hasDeviceVoice()) speechSynthesis.cancel();
+    };
+  }, []);
 
   const text = useMemo(() => sampleText(book.chapters.flatMap((c) => c.paras)), [book.chapters]);
 
   const pending = pendingReview(book);
   const seconds = estimateSeconds(book.chapters, opts);
   const parts = countSpoken(book.chapters, opts);
-  const readyMinutes = Math.max(1, Math.round((parts / 3) * 5 / 60));
+  const readyMinutes = Math.max(1, Math.round(((parts / 3) * 5) / 60));
   const recorded = book.status !== "draft";
-  const dirty = JSON.stringify(opts) !== JSON.stringify(book.options);
-  const set = (patch: Partial<BookOptions>) => setOpts({ ...opts, ...patch });
+  const dirty = JSON.stringify(opts) !== JSON.stringify({ ...book.options, engine: engineOf(book.options) });
+
+  function stopSample() {
+    audio.current?.pause();
+    if (hasDeviceVoice()) speechSynthesis.cancel();
+    setSample(null);
+  }
+
+  const set = (patch: Partial<BookOptions>) => {
+    stopSample();
+    setOpts({ ...opts, ...patch });
+  };
 
   async function playSample(voice: VoiceId) {
     setError(null);
-    if (sample?.voice === voice) {
-      audio.current?.pause();
-      setSample(null);
-      return;
-    }
-    audio.current?.pause();
+    if (sample?.voice === voice) return stopSample();
+    stopSample();
     setSample({ voice, state: "loading" });
     try {
       const o = { ...opts, voice };
-      const key = `${voice}:${o.expressiveness}:${o.pauses}:${text}`;
+      const key = `${engine}:${voice}:${o.expressiveness}:${o.pauses}:${text}`;
       let blob = await getSample(key);
       if (!blob) {
-        blob = await requestSpeech(text, o);
+        blob = (await synthesize(text, o)).blob;
         await putSample(key, blob);
       }
       const a = new Audio(URL.createObjectURL(blob));
@@ -83,20 +102,40 @@ function Setup({ book }: { book: Book }) {
     }
   }
 
+  function playDeviceSample() {
+    if (sample?.voice === "device") return stopSample();
+    stopSample();
+    const u = new SpeechSynthesisUtterance(text);
+    const v = pickDeviceVoice();
+    if (v) {
+      u.voice = v;
+      u.lang = v.lang;
+    }
+    u.onend = () => setSample(null);
+    u.onerror = () => setSample(null);
+    setSample({ voice: "device", state: "playing" });
+    speechSynthesis.speak(u);
+  }
+
   async function create() {
-    if (recorded && !confirm("Re-record the whole book with these settings? The current audio will be replaced.")) return;
-    audio.current?.pause();
+    const live = engine === "device";
+    const question = live
+      ? "Switch to your phone's voice? Audio recorded so far will be removed."
+      : "Re-record the whole book with these settings? The current audio will be replaced.";
+    if (recorded && !confirm(question)) return;
+    stopSample();
     converter.stop(book.id);
     if (player.bookId === book.id) player.unload();
     if (recorded) await clearAudio(book.id);
     await updateBook(book.id, (b) => {
       b.options = opts;
-      b.status = "converting";
+      b.status = live ? "ready" : "converting";
       b.audioDone = 0;
       b.durationSec = 0;
-      b.audioTotal = countSpoken(b.chapters, opts);
+      b.audioTotal = live ? 0 : countSpoken(b.chapters, opts);
       b.errorMessage = undefined;
     });
+    if (live) return router.push(`/listen?id=${book.id}`);
     converter.start(book.id);
     router.push(`/converting?id=${book.id}`);
   }
@@ -120,6 +159,16 @@ function Setup({ book }: { book: Book }) {
       text: book.reviewWords.length ? "Pronunciations checked" : "No tricky words found",
       link: book.reviewWords.length ? { href: `/review?id=${book.id}`, label: "Edit" } : undefined,
     });
+
+  const toggles = [
+    ...(engine === "device" ? [] : [{ k: "pauses" as const, label: "Natural breaths & pauses", hint: "Adds the rhythm of real speech" }]),
+    {
+      k: "footnotes" as const,
+      label: "Read footnotes",
+      hint: book.stats.footnotes ? `${book.stats.footnotes} found · off keeps the story flowing` : "None found in this PDF",
+    },
+    { k: "captions" as const, label: "Read figure & table captions", hint: book.stats.captions ? `${book.stats.captions} found` : "None found in this PDF" },
+  ];
 
   return (
     <main className="pt-safe pb-10">
@@ -169,88 +218,174 @@ function Setup({ book }: { book: Book }) {
           </ul>
         </section>
 
-        {!configured && (
-          <Link
-            href="/settings"
-            className="press flex gap-3 rounded-[18px] border border-amber/60 bg-highlight/40 p-4 text-[13px] leading-snug"
-          >
-            <KeyRound size={18} className="mt-px shrink-0 text-[#8A5A00]" />
-            <p className="flex-1">
-              <b className="font-semibold">Add your OpenAI key to hear voices.</b> Paste it once in Settings — it stays on
-              this device. You can still read this book now.
-            </p>
-            <ChevronRight size={18} className="mt-px shrink-0 text-[#8A5A00]" />
-          </Link>
-        )}
-
         <section className="flex flex-col gap-3">
-          <h2 className="text-[13px] font-semibold text-ink-2">Narrator</h2>
-          {VOICE_IDS.map((v) => {
-            const n = NARRATORS[v];
-            const on = opts.voice === v;
-            const s = sample?.voice === v ? sample.state : null;
-            return (
-              <div
-                key={v}
-                role="radio"
-                aria-checked={on}
-                tabIndex={0}
-                onClick={() => set({ voice: v })}
-                onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && set({ voice: v })}
-                className={cx(
-                  "press flex cursor-pointer items-center gap-3.5 rounded-[18px] p-3.5",
-                  on ? "bg-surface ring-[1.5px] ring-accent" : "ring-1 ring-line",
-                )}
-              >
+          <h2 className="text-[13px] font-semibold text-ink-2">Voice engine</h2>
+          <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Voice engine">
+            {(Object.keys(ENGINES) as Engine[]).map((e) => {
+              const on = engine === e;
+              return (
                 <button
+                  key={e}
                   type="button"
-                  aria-label={`Play ${n.name} sample`}
-                  disabled={!configured || !text}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    set({ voice: v });
-                    playSample(v);
-                  }}
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => set({ engine: e })}
                   className={cx(
-                    "press grid size-11 shrink-0 place-items-center rounded-full disabled:opacity-40",
-                    on ? "bg-accent text-white" : "border border-line bg-paper",
+                    "press flex flex-col items-start gap-1.5 rounded-2xl p-3 text-left",
+                    on ? "bg-surface ring-[1.5px] ring-accent" : "ring-1 ring-line",
                   )}
                 >
-                  {s === "loading" ? <Spinner size={15} /> : s === "playing" ? <Pause size={16} fill="currentColor" /> : <Play size={15} className="translate-x-px" fill="currentColor" />}
+                  <span
+                    className={cx(
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                      e === "kokoro" ? "bg-success-soft text-success" : e === "device" ? "bg-accent-soft text-accent" : "bg-well text-ink-2",
+                    )}
+                  >
+                    {ENGINES[e].badge}
+                  </span>
+                  <span className="text-[13px] leading-tight font-semibold">{ENGINES[e].label}</span>
                 </button>
-                <div className="flex-1">
-                  <p className="text-[15px] font-semibold">{n.name}</p>
-                  <p className="text-xs text-ink-2">{n.desc}</p>
-                </div>
-                <VoiceBars playing={s === "playing"} on={on} seed={v.length * 7} />
-              </div>
-            );
-          })}
-          {error && <p className="text-[13px] text-clay">{error}</p>}
+              );
+            })}
+          </div>
+          <p className="text-xs leading-snug text-ink-2">{ENGINES[engine].hint}</p>
+
+          {engine === "kokoro" && <ModelStatus model={model} />}
+
+          {engine === "openai" && !configured && (
+            <Link
+              href="/settings"
+              className="press flex gap-3 rounded-[18px] border border-amber/60 bg-highlight/40 p-4 text-[13px] leading-snug"
+            >
+              <KeyRound size={18} className="mt-px shrink-0 text-[#8A5A00]" />
+              <p className="flex-1">
+                <b className="font-semibold">Add your OpenAI key first.</b> Paste it once in Settings — it stays on this device.
+              </p>
+              <ChevronRight size={18} className="mt-px shrink-0 text-[#8A5A00]" />
+            </Link>
+          )}
         </section>
+
+        {engine === "device" ? (
+          <section className="flex flex-col gap-3">
+            <h2 className="text-[13px] font-semibold text-ink-2">Phone voice</h2>
+            {deviceVoices.length ? (
+              <div className="flex items-center gap-3 rounded-[18px] bg-surface p-3.5 ring-1 ring-line">
+                <button
+                  type="button"
+                  aria-label="Play sample"
+                  onClick={playDeviceSample}
+                  disabled={!text}
+                  className="press grid size-11 shrink-0 place-items-center rounded-full bg-accent text-white disabled:opacity-40"
+                >
+                  {sample?.voice === "device" ? (
+                    <Pause size={16} fill="currentColor" />
+                  ) : (
+                    <Play size={15} className="translate-x-px" fill="currentColor" />
+                  )}
+                </button>
+                <select
+                  value={deviceVoiceUri || pickDeviceVoice()?.voiceURI || ""}
+                  onChange={(e) => {
+                    stopSample();
+                    saveDeviceVoiceUri(e.target.value);
+                  }}
+                  className="min-w-0 flex-1 rounded-xl border border-line bg-paper px-3 py-2.5 text-[13px] outline-none"
+                  aria-label="Phone voice"
+                >
+                  {deviceVoices.map((v) => (
+                    <option key={v.voiceURI} value={v.voiceURI}>
+                      {v.name} ({v.lang})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <p className="text-[13px] text-ink-2">
+                No English voices found. On Android, install one under Settings → Accessibility → Text-to-speech.
+              </p>
+            )}
+            <p className="text-xs leading-snug text-ink-3">
+              Tip: Android’s “Speech Services by Google” has higher-quality voices — choose one in your phone’s
+              text-to-speech settings.
+            </p>
+          </section>
+        ) : (
+          <section className="flex flex-col gap-3">
+            <h2 className="text-[13px] font-semibold text-ink-2">Narrator</h2>
+            {VOICE_IDS.map((v) => {
+              const n = NARRATORS[v];
+              const on = opts.voice === v;
+              const s = sample?.voice === v ? sample.state : null;
+              return (
+                <div
+                  key={v}
+                  role="radio"
+                  aria-checked={on}
+                  tabIndex={0}
+                  onClick={() => set({ voice: v })}
+                  onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && set({ voice: v })}
+                  className={cx(
+                    "press flex cursor-pointer items-center gap-3.5 rounded-[18px] p-3.5",
+                    on ? "bg-surface ring-[1.5px] ring-accent" : "ring-1 ring-line",
+                  )}
+                >
+                  <button
+                    type="button"
+                    aria-label={`Play ${n.name} sample`}
+                    disabled={!configured || !text}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpts({ ...opts, voice: v });
+                      playSample(v);
+                    }}
+                    className={cx(
+                      "press grid size-11 shrink-0 place-items-center rounded-full disabled:opacity-40",
+                      on ? "bg-accent text-white" : "border border-line bg-paper",
+                    )}
+                  >
+                    {s === "loading" ? (
+                      <Spinner size={15} />
+                    ) : s === "playing" ? (
+                      <Pause size={16} fill="currentColor" />
+                    ) : (
+                      <Play size={15} className="translate-x-px" fill="currentColor" />
+                    )}
+                  </button>
+                  <div className="flex-1">
+                    <p className="text-[15px] font-semibold">{n.name}</p>
+                    <p className="text-xs text-ink-2">{n.desc}</p>
+                  </div>
+                  <VoiceBars playing={s === "playing"} on={on} seed={v.length * 7} />
+                </div>
+              );
+            })}
+            {engine === "kokoro" && sample?.state === "loading" && model.status !== "ready" && (
+              <p className="text-xs text-ink-2">The first sample downloads the voice, so it takes a little longer.</p>
+            )}
+          </section>
+        )}
+        {error && <p className="-mt-3 text-[13px] text-clay">{error}</p>}
 
         <section className="flex flex-col gap-3">
           <h2 className="text-[13px] font-semibold text-ink-2">Delivery</h2>
-          <Segmented
-            value={opts.expressiveness}
-            onChange={(v) => set({ expressiveness: v })}
-            options={[
-              { value: "calm", label: "Calm" },
-              { value: "natural", label: "Natural" },
-              { value: "expressive", label: "Expressive" },
-            ]}
-          />
+          {engine !== "device" && (
+            <>
+              <Segmented
+                value={opts.expressiveness}
+                onChange={(v) => set({ expressiveness: v })}
+                options={[
+                  { value: "calm", label: "Calm" },
+                  { value: "natural", label: "Natural" },
+                  { value: "expressive", label: "Expressive" },
+                ]}
+              />
+              {engine === "kokoro" && <p className="-mt-1 text-xs text-ink-3">On-device voices change pace rather than emotion.</p>}
+            </>
+          )}
           <div className="rounded-[18px] border border-line bg-surface px-4 py-1">
-            {[
-              { k: "pauses" as const, label: "Natural breaths & pauses", hint: "Adds the rhythm of real speech" },
-              {
-                k: "footnotes" as const,
-                label: "Read footnotes",
-                hint: book.stats.footnotes ? `${book.stats.footnotes} found · off keeps the story flowing` : "None found in this PDF",
-              },
-              { k: "captions" as const, label: "Read figure & table captions", hint: book.stats.captions ? `${book.stats.captions} found` : "None found in this PDF" },
-            ].map((t, i) => (
-              <div key={t.k} className={cx("flex items-center gap-3 py-[13px]", i < 2 && "border-b border-line")}>
+            {toggles.map((t, i) => (
+              <div key={t.k} className={cx("flex items-center gap-3 py-[13px]", i < toggles.length - 1 && "border-b border-line")}>
                 <div className="flex-1">
                   <p className="text-sm font-medium">{t.label}</p>
                   <p className="text-xs text-ink-2">{t.hint}</p>
@@ -276,13 +411,18 @@ function Setup({ book }: { book: Book }) {
               disabled={!configured}
               className="press flex h-14 items-center justify-center gap-2.5 rounded-full bg-ink text-[15px] font-semibold text-paper disabled:opacity-40"
             >
-              <AudioLines size={18} />
-              {recorded ? "Re-record audiobook" : "Create audiobook"}
-              <span className="text-[13px] font-normal text-ink-3">· ready in ~{readyMinutes} min</span>
+              {engine === "device" ? <Play size={17} fill="currentColor" /> : <AudioLines size={18} />}
+              {engine === "device" ? "Start listening" : recorded ? "Re-record audiobook" : "Create audiobook"}
+              {engine === "openai" && <span className="text-[13px] font-normal text-ink-3">· ready in ~{readyMinutes} min</span>}
+              {engine === "kokoro" && <span className="text-[13px] font-normal text-ink-3">· free</span>}
             </button>
           )}
-          <p className="text-center text-xs text-ink-3">
-            About {fmtDuration(seconds)} of audio · roughly ${estimateCost(seconds).toFixed(2)} on your OpenAI account
+          <p className="text-center text-xs leading-snug text-ink-3">
+            {engine === "openai"
+              ? `About ${fmtDuration(seconds)} of audio · roughly $${estimateCost(seconds).toFixed(2)} on your OpenAI account`
+              : engine === "kokoro"
+                ? `About ${fmtDuration(seconds)} of audio, recorded on this phone. Long books take hours — keep Cadence open, ideally while charging. Until it catches up, your phone’s voice fills in.`
+                : "Speaks live as you listen. Nothing is downloaded or saved."}
           </p>
           <Link href={`/read?id=${book.id}`} className="py-1 text-center text-sm font-semibold text-accent">
             Just read it for now
@@ -290,6 +430,59 @@ function Setup({ book }: { book: Book }) {
         </div>
       </div>
     </main>
+  );
+}
+
+function ModelStatus({ model }: { model: ReturnType<typeof useKokoroModel> }) {
+  const { kokoro } = useEnginePrefs();
+  const sizeMb = KOKORO_SIZE_MB[kokoro];
+  if (model.status === "ready")
+    return (
+      <p className="flex items-center gap-2 text-[13px] text-success">
+        <CircleCheck size={16} /> Voice downloaded · works offline{model.device === "webgpu" ? " · using graphics chip" : ""}
+      </p>
+    );
+  if (model.status === "downloading") {
+    const total = model.total || sizeMb * 1e6;
+    return (
+      <div className="flex flex-col gap-2 rounded-2xl bg-surface p-3.5 ring-1 ring-line">
+        <div className="flex justify-between text-[13px]">
+          <span className="font-medium">Downloading voice…</span>
+          <span className="text-ink-2 tabular-nums">
+            {Math.round(model.loaded / 1e6)} / {Math.round(total / 1e6)} MB
+          </span>
+        </div>
+        <ProgressBar value={model.loaded / total} color="bg-accent" height={4} />
+      </div>
+    );
+  }
+  if (model.status === "error")
+    return (
+      <div className="flex items-start gap-2 text-[13px] text-clay">
+        <CircleAlert size={16} className="mt-px shrink-0" />
+        <span className="flex-1">Couldn’t download the voice: {model.message}</span>
+        <button type="button" onClick={() => loadKokoro().catch(() => undefined)} className="font-semibold text-accent">
+          Retry
+        </button>
+      </div>
+    );
+  return (
+    <div className="flex items-center gap-3 rounded-2xl bg-surface p-3.5 ring-1 ring-line">
+      <Download size={18} className="shrink-0 text-ink-2" />
+      <p className="flex-1 text-[13px] leading-snug">
+        One-time download, about {sizeMb} MB. Use Wi-Fi if you can.{" "}
+        <Link href="/settings" className="font-semibold text-accent">
+          {kokoro === "fp32" ? "Smaller option" : "Faster option"}
+        </Link>
+      </p>
+      <button
+        type="button"
+        onClick={() => loadKokoro().catch(() => undefined)}
+        className="press rounded-full bg-ink px-3.5 py-2 text-xs font-semibold text-paper"
+      >
+        Download
+      </button>
+    </div>
   );
 }
 

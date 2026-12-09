@@ -2,8 +2,9 @@
 
 import { createContext, useContext, useEffect, useState } from "react";
 import { getAudio, getBook, getSegMetas, onBooksChanged, segKey, updateBook } from "@/lib/db";
-import { CHARS_PER_SEC, spokenIndexes } from "@/lib/text";
-import { getSavedRate, saveRate } from "@/lib/prefs";
+import { CHARS_PER_SEC, splitSentences, spokenIndexes } from "@/lib/text";
+import { hasDeviceVoice, pickDeviceVoice } from "@/lib/deviceVoice";
+import { getEnginePrefs, getSavedRate, saveRate } from "@/lib/prefs";
 import { NARRATORS } from "@/lib/voices";
 import type { Book, SegMeta } from "@/lib/types";
 import { useConverter } from "./ConverterProvider";
@@ -21,6 +22,8 @@ export interface PlayerState {
   playing: boolean;
   /** the current paragraph hasn't been recorded yet; playback resumes when it is */
   waiting: boolean;
+  /** a recorded book reaching an unrecorded part, read live by the phone voice meanwhile */
+  fallback: boolean;
   ended: boolean;
   rate: number;
   sleep: SleepMode;
@@ -62,6 +65,7 @@ const initial: PlayerState = {
   segDuration: 0,
   playing: false,
   waiting: false,
+  fallback: false,
   ended: false,
   rate: 1,
   sleep: "off",
@@ -93,7 +97,7 @@ function createEngine(publish: (s: PlayerState) => void) {
     const now = Date.now();
     if (!force && now - lastSave < 5000) return;
     lastSave = now;
-    const pos = { chapter: st.chapter, para: st.para, offset: audio?.currentTime ?? st.offset };
+    const pos = { chapter: st.chapter, para: st.para, offset: isLive() || st.fallback ? st.offset : (audio?.currentTime ?? st.offset) };
     updateBook(st.bookId, (b) => {
       b.position = pos;
       b.lastOpenedAt = now;
@@ -107,6 +111,57 @@ function createEngine(publish: (s: PlayerState) => void) {
       artist: st.book.author || `Read by ${NARRATORS[st.book.options.voice].name}`,
       album: st.book.title,
     });
+  };
+
+  /** Books using the phone's own voice are spoken live with speechSynthesis instead of played from audio files. */
+  const isLive = () => st.book?.options.engine === "device";
+
+  const stopLive = () => {
+    if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+  };
+
+  // Offsets for live speech are in "seconds at 1x", estimated from characters, like the timeline.
+  const speakLive = (chapter: number, para: number, offset: number, autoplay: boolean) => {
+    const book = st.book;
+    if (!book) return;
+    const my = ++token;
+    stopLive();
+    const text = book.chapters[chapter].paras[para].text;
+    const chapterChanged = chapter !== st.chapter;
+    st = { ...st, chapter, para, offset, waiting: false, ended: false, playing: autoplay, segDuration: text.length / CHARS_PER_SEC };
+    emit();
+    if (chapterChanged) updateMediaSession();
+    if (!autoplay) return;
+
+    const sentences = splitSentences(text);
+    let i = Math.max(0, sentences.findIndex((s) => s.end / CHARS_PER_SEC > offset));
+    const voice = pickDeviceVoice();
+    const next = () => {
+      if (my !== token) return;
+      if (i >= sentences.length) return advance();
+      const sentence = sentences[i++];
+      const u = new SpeechSynthesisUtterance(sentence.text);
+      if (voice) {
+        u.voice = voice;
+        u.lang = voice.lang;
+      }
+      u.rate = st.rate;
+      st.offset = sentence.start / CHARS_PER_SEC;
+      emit();
+      u.onboundary = (e) => {
+        if (my !== token) return;
+        st.offset = (sentence.start + e.charIndex) / CHARS_PER_SEC;
+        emit();
+      };
+      u.onend = next;
+      u.onerror = (e) => {
+        if (my !== token || e.error === "interrupted" || e.error === "canceled") return;
+        st.playing = false;
+        emit();
+      };
+      speechSynthesis.speak(u);
+    };
+    next();
   };
 
   const timeline = (chapter = st.chapter) => {
@@ -127,10 +182,13 @@ function createEngine(publish: (s: PlayerState) => void) {
   };
 
   const openSeg = async (chapter: number, para: number, offset: number, autoplay: boolean) => {
+    if (isLive()) return speakLive(chapter, para, offset, autoplay);
     const a = audio;
     const bookId = st.bookId;
     if (!bookId || !a) return;
     const my = ++token;
+    stopLive();
+    st.fallback = false;
     const key = segKey(bookId, chapter, para);
     const chapterChanged = chapter !== st.chapter;
     st = { ...st, chapter, para, offset, waiting: false, ended: false, segDuration: st.metas[key]?.duration ?? 0 };
@@ -143,6 +201,13 @@ function createEngine(publish: (s: PlayerState) => void) {
       a.pause();
       a.removeAttribute("src");
       loadedKey = null;
+      if (autoplay && getEnginePrefs().liveFallback && hasDeviceVoice()) {
+        // Keep the story going in the phone's voice while the recording catches up just ahead.
+        converter?.prioritize(bookId, chapter, para + 1);
+        if (st.book && st.book.status !== "draft") converter?.start(bookId);
+        st.fallback = true;
+        return speakLive(chapter, para, offset, true);
+      }
       st.waiting = autoplay;
       st.playing = false;
       converter?.prioritize(bookId, chapter, para);
@@ -195,6 +260,8 @@ function createEngine(publish: (s: PlayerState) => void) {
       const book = await getBook(bookId);
       if (!book) return;
       if (st.bookId !== bookId) {
+        token++;
+        stopLive();
         audio?.pause();
         const metas = Object.fromEntries((await getSegMetas(bookId)).map((m) => [m.key, m]));
         st = { ...st, bookId, metas, sleep: "off", sleepEndsAt: undefined };
@@ -212,6 +279,7 @@ function createEngine(publish: (s: PlayerState) => void) {
     },
     play() {
       if (!st.bookId || !audio) return;
+      if (isLive() && !st.ended) return speakLive(st.chapter, st.para, st.offset, true);
       if (st.ended) {
         const start = st.book && firstSpokenFrom(st.book, 0, 0);
         if (start) openSeg(start.chapter, start.para, 0, true);
@@ -221,6 +289,11 @@ function createEngine(publish: (s: PlayerState) => void) {
       else openSeg(st.chapter, st.para, st.offset, true);
     },
     pause() {
+      if (isLive() || st.fallback) {
+        token++;
+        stopLive();
+        st.playing = false;
+      }
       audio?.pause();
       st.waiting = false;
       emit();
@@ -236,7 +309,7 @@ function createEngine(publish: (s: PlayerState) => void) {
       const target = Math.max(0, Math.min(t, total - 0.25));
       const item = items.find((i) => target < i.start + i.duration) ?? items[items.length - 1];
       const resume = st.playing || st.waiting;
-      const offset = item.known ? target - item.start : 0;
+      const offset = item.known || isLive() ? target - item.start : 0;
       if (item.para === st.para && loadedKey === segKey(st.bookId, st.chapter, st.para) && audio) {
         audio.currentTime = offset;
         st.offset = offset;
@@ -272,6 +345,7 @@ function createEngine(publish: (s: PlayerState) => void) {
     },
     setRate(rate) {
       st.rate = rate;
+      if ((isLive() || st.fallback) && st.playing) speakLive(st.chapter, st.para, st.offset, true);
       if (audio) {
         audio.playbackRate = rate;
         audio.defaultPlaybackRate = rate;
@@ -286,6 +360,7 @@ function createEngine(publish: (s: PlayerState) => void) {
       emit();
     },
     unload() {
+      stopLive();
       audio?.pause();
       audio?.removeAttribute("src");
       loadedKey = null;

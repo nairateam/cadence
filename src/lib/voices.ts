@@ -1,16 +1,19 @@
 import { getApiKey } from "./prefs";
-import type { BookOptions, Expressiveness, ParaKind, VoiceId } from "./types";
+import { kokoroSpeak } from "./kokoro";
+import type { BookOptions, Engine, Expressiveness, ParaKind, VoiceId } from "./types";
 
-export const NARRATORS: Record<VoiceId, { name: string; voice: string; desc: string; persona: string }> = {
+export const NARRATORS: Record<VoiceId, { name: string; voice: string; kokoro: string; desc: string; persona: string }> = {
   amara: {
     name: "Amara",
     voice: "marin",
+    kokoro: "af_heart",
     desc: "Warm · unhurried · storyteller",
     persona: "You are Amara, a warm, unhurried audiobook narrator with a gentle, intimate storytelling voice.",
   },
   theo: {
     name: "Theo",
     voice: "cedar",
+    kokoro: "bm_george",
     desc: "Clear · British · documentary",
     persona:
       "You are Theo, a clear and composed documentary narrator with a neutral British (Received Pronunciation) accent.",
@@ -18,12 +21,36 @@ export const NARRATORS: Record<VoiceId, { name: string; voice: string; desc: str
   june: {
     name: "June",
     voice: "coral",
+    kokoro: "af_bella",
     desc: "Bright · conversational",
     persona: "You are June, a bright, friendly narrator who reads as if talking to a good friend across the table.",
   },
 };
 
 export const VOICE_IDS = Object.keys(NARRATORS) as VoiceId[];
+
+export const engineOf = (opts: Pick<BookOptions, "engine">): Engine => opts.engine ?? "kokoro";
+
+export const ENGINES: Record<Engine, { label: string; badge: string; hint: string }> = {
+  kokoro: {
+    label: "On-device AI",
+    badge: "Free",
+    hint: "Natural AI voices that run on your phone. Free and private: the voice downloads once, then records on the device.",
+  },
+  device: {
+    label: "Phone voice",
+    badge: "Instant",
+    hint: "Your phone's built-in voice. Starts straight away with nothing to download, but sounds less natural and isn't saved for offline.",
+  },
+  openai: {
+    label: "OpenAI",
+    badge: "Paid",
+    hint: "The most expressive voices. Needs an OpenAI key in Settings; about $0.015 per minute of audio.",
+  },
+};
+
+/** Kokoro has no style prompt, so delivery maps to pace and to the pause between sentences. */
+const KOKORO_SPEED: Record<Expressiveness, number> = { calm: 0.92, natural: 1, expressive: 1.06 };
 
 const MODEL = "gpt-4o-mini-tts";
 
@@ -106,6 +133,37 @@ export async function requestSpeech(
     throw new TtsError(friendlyError(res.status, code, body?.error?.message), res.status, !retryable);
   }
   return res.blob();
+}
+
+export interface Speech {
+  blob: Blob;
+  /** known up front for on-device audio; decoded from the blob otherwise */
+  duration?: number;
+  peaks?: number[];
+}
+
+/** Records one paragraph with the book's engine. */
+export async function synthesize(
+  input: string,
+  opts: Pick<BookOptions, "engine" | "voice" | "expressiveness" | "pauses">,
+  kind: ParaKind = "p",
+): Promise<Speech> {
+  const engine = engineOf(opts);
+  if (engine === "openai" || (TTS_MOCK && engine === "kokoro")) return { blob: await requestSpeech(input, opts, kind) };
+  if (engine === "device") throw new TtsError("The phone voice speaks live; there is nothing to record.", 0, true);
+  const gap = kind === "title" || kind === "h" ? 0.7 : opts.pauses ? 0.32 : 0.12;
+  try {
+    return await kokoroSpeak(input, NARRATORS[opts.voice].kokoro, KOKORO_SPEED[opts.expressiveness], gap);
+  } catch (e) {
+    const offline = typeof navigator !== "undefined" && !navigator.onLine;
+    throw new TtsError(
+      offline
+        ? "You're offline and the voice hasn't finished downloading. Connect to the internet and try again."
+        : `The on-device voice failed: ${e instanceof Error ? e.message : String(e)}`,
+      0,
+      true,
+    );
+  }
 }
 
 /** Checks a key without spending anything. Returns an error message, or null if it works. */

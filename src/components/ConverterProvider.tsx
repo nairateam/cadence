@@ -3,11 +3,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { getBook, getBooks, getSegMetas, putSegment, segKey, updateBook } from "@/lib/db";
 import { applyPronunciations, spokenIndexes } from "@/lib/text";
-import { requestSpeech, TtsError } from "@/lib/voices";
+import { engineOf, synthesize, TtsError } from "@/lib/voices";
 import { getDictionary } from "@/lib/prefs";
 import type { Book, SegMeta } from "@/lib/types";
 
-const CONCURRENCY = 3;
+/** Parallel requests per engine: the API handles several at once; on-device work is one at a time. */
+const CONCURRENCY = { openai: 3, kokoro: 1, device: 0 } as const;
 const MAX_ATTEMPTS = 5;
 
 interface Task {
@@ -104,8 +105,10 @@ export function ConverterProvider({ children }: { children: React.ReactNode }) {
       let attempt = 0;
       for (;;) {
         try {
-          const blob = await requestSpeech(input, book.options, para.kind);
-          const { duration, peaks } = await analyze(blob);
+          const speech = await synthesize(input, book.options, para.kind);
+          const blob = speech.blob;
+          const { duration, peaks } =
+            speech.duration !== undefined ? { duration: speech.duration, peaks: speech.peaks ?? [] } : await analyze(blob);
           const meta: SegMeta = { key: task.key, bookId: book.id, chapter: task.chapter, para: task.para, duration, peaks };
           if (job.stopped) return;
           await putSegment(meta, blob);
@@ -141,7 +144,7 @@ export function ConverterProvider({ children }: { children: React.ReactNode }) {
       let have: Set<string>;
       try {
         book = await getBook(bookId);
-        if (!book) return;
+        if (!book || engineOf(book.options) === "device") return;
         have = new Set((await getSegMetas(bookId)).map((m) => m.key));
       } finally {
         starting.current.delete(bookId);
@@ -187,7 +190,7 @@ export function ConverterProvider({ children }: { children: React.ReactNode }) {
           }
         }
       };
-      await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+      await Promise.all(Array.from({ length: CONCURRENCY[engineOf(book.options)] }, worker));
 
       if (job.stopped) return;
       if (job.error) {

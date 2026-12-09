@@ -19,7 +19,7 @@ import { useBook, useBookId } from "@/lib/hooks";
 import { updateBook } from "@/lib/db";
 import { READER_FONTS, READER_THEMES, useReaderPrefs, type ReaderFont, type ReaderTheme } from "@/lib/prefs";
 import { chapterLabel, CHARS_PER_SEC, fmtClock, fmtDuration, fmtRate, isSpoken, sentenceAt, splitSentences } from "@/lib/text";
-import { NARRATORS } from "@/lib/voices";
+import { NARRATORS, engineOf } from "@/lib/voices";
 import type { Book, Para } from "@/lib/types";
 import { usePlayer, type PlayerState } from "@/components/PlayerProvider";
 import { EqIcon, ProgressBar, Sheet, Spinner, Switch, cx } from "@/components/ui";
@@ -214,9 +214,10 @@ function Reader({ book }: { book: Book }) {
               active={activePara === i}
               past={activePara !== null && i < activePara}
               sentence={activePara === i ? sentenceAt(p.text, fraction) : -1}
-              narrator={NARRATORS[book.options.voice].name}
+              narrator={engineOf(book.options) === "device" ? "Your phone" : NARRATORS[book.options.voice].name}
               playing={player.playing}
               waiting={player.waiting}
+              fallback={player.fallback}
               tapped={tapped === i}
               onTap={() => setTapped(tapped === i ? null : i)}
               onPlay={() => {
@@ -331,6 +332,7 @@ function Paragraph({
   narrator,
   playing,
   waiting,
+  fallback,
   tapped,
   onTap,
   onPlay,
@@ -347,6 +349,7 @@ function Paragraph({
   narrator: string;
   playing: boolean;
   waiting: boolean;
+  fallback: boolean;
   tapped: boolean;
   onTap: () => void;
   onPlay: () => void;
@@ -387,7 +390,13 @@ function Paragraph({
       {active && (
         <span className="now-tag mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-highlight/50 px-2.5 py-1 font-sans text-[11px] font-semibold text-[#8A5A00]">
           {waiting ? <Spinner size={11} /> : playing ? <EqIcon /> : <AudioLines size={12} />}
-          {waiting ? `${narrator} is recording this part…` : playing ? `${narrator} is reading` : `Paused · ${narrator}`}
+          {waiting
+            ? `${narrator} is recording this part…`
+            : fallback && playing
+              ? `Phone voice · ${narrator} is catching up`
+              : playing
+                ? `${narrator} is reading`
+                : `Paused · ${narrator}`}
         </span>
       )}
       {tapped && canPlay && !active && (
@@ -407,7 +416,7 @@ function MiniPlayer({ book, chapter, startPara }: { book: Book; chapter: number;
   const player = usePlayer();
   const here = player.bookId === book.id;
   const { total, elapsed } = here ? player.timeline() : { total: 0, elapsed: 0 };
-  const narrator = NARRATORS[book.options.voice].name;
+  const narrator = engineOf(book.options) === "device" ? "Phone voice" : NARRATORS[book.options.voice].name;
 
   const toggle = () => {
     if (here) player.toggle();
@@ -419,7 +428,15 @@ function MiniPlayer({ book, chapter, startPara }: { book: Book; chapter: number;
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-semibold">
-            {!here ? "Listen from here" : player.waiting ? "Recording next part…" : player.playing ? "Listening along" : "Paused"}
+            {!here
+              ? "Listen from here"
+              : player.waiting
+                ? "Recording next part…"
+                : player.fallback && player.playing
+                  ? "Phone voice filling in"
+                  : player.playing
+                    ? "Listening along"
+                    : "Paused"}
           </p>
           <p className="truncate text-[11px] text-ink-3">
             {narrator} · {fmtRate(player.rate)}

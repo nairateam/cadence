@@ -3,19 +3,29 @@
 Turn any PDF into a natural-sounding audiobook — then read it, listen to it, or both at once.
 
 - **Import** a PDF. Cadence pulls out the text, drops running headers, footers and page numbers, finds chapters, and flags footnotes, captions and table rows.
-- **Give it a voice.** Pick a narrator (Amara, Theo or June), a delivery style and whether to read footnotes or captions. Hear a sample of *your* book before recording.
+- **Give it a voice.** Choose an engine — a free AI voice that runs on the phone, the phone's own voice, or OpenAI — then a narrator (Amara, Theo or June), a delivery style and whether to read footnotes or captions. Hear a sample of *your* book before recording.
 - **Check pronunciation.** Acronyms, mixed-case names and codes like `SaaS` or `Q3` are flagged so you can choose how they're said. Choices are saved to a personal dictionary.
 - **Listen while it records.** Chapters are recorded in the background (three at a time) and play as soon as they're ready.
 - **Read along.** The reader highlights the sentence being spoken and scrolls with the narrator. It has four page colours, three reading fonts, adjustable size and a focus mode.
 - **Player.** Waveform scrubbing, ±15 s, chapter skip, 0.8–2× speed, a sleep timer and lock-screen / headphone controls.
 
-Everything (books, audio, bookmarks, your OpenAI key) is stored on your device. The app is plain static files with no server of its own: the phone talks to OpenAI directly using the key you paste into **Settings**.
+Everything (books, audio, bookmarks, your OpenAI key) is stored on your device. The app is plain static files with no server of its own.
+
+## Voice engines
+
+| Engine | Cost | How it works |
+| --- | --- | --- |
+| **On-device AI** (default) | Free | [Kokoro-82M](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX) runs in the browser. The model downloads once (Full ≈ 326 MB, Lite ≈ 92 MB) and is cached for offline use. Uses the graphics chip via WebGPU when available, otherwise the processor. |
+| **Phone voice** | Free | The phone's built-in text-to-speech, spoken live. Instant, nothing to download, less natural, nothing saved. |
+| **OpenAI** | ~$0.015/min | `gpt-4o-mini-tts`, the most expressive. Paste a key in **Settings**; the phone calls OpenAI directly. |
+
+On-device recording is slower than real time on most phones, so a long book records over hours. While it catches up, the phone's voice reads any part that isn't recorded yet (toggle in Settings), and the AI voice takes over as soon as it can.
 
 ## Install on Android
 
 1. Open the deployed site in **Chrome** on your phone.
 2. Tap **⋮ → Install app** (or the *Install* banner). Cadence gets its own icon and opens full screen.
-3. Open **Settings** in the app, paste your OpenAI key ([get one here](https://platform.openai.com/api-keys)), tap **Save**.
+3. Optional: in **Settings**, download the free voice now (on Wi-Fi), or paste an OpenAI key.
 4. Import a PDF from the Library — or share one into Cadence from Files, WhatsApp, Gmail or Drive.
 
 Once installed, the app opens offline and recorded books play without a connection. Audio keeps playing with the screen off, with controls on the lock screen.
@@ -36,7 +46,9 @@ npm run build        # static site in out/
 
 Set `NEXT_PUBLIC_TTS_MOCK=1` in `.env.local` to narrate with a generated tone instead of calling OpenAI, for testing the player without spending credit.
 
-Cost: `gpt-4o-mini-tts` is roughly $0.015 per minute of audio, so a 300-page book (~9 hours) is about $8. The setup screen shows an estimate for each PDF. Each paragraph is recorded once and saved; replaying is free.
+Each paragraph is recorded once and saved; replaying is free. With OpenAI, a 300-page book (~9 hours) costs about $8.
+
+`vercel.json` sends `Cross-Origin-Opener-Policy`/`Cross-Origin-Embedder-Policy` headers so the on-device voice can use several processor threads. Other hosts need the same headers for full speed.
 
 ## Limits
 
@@ -50,9 +62,11 @@ Cost: `gpt-4o-mini-tts` is roughly $0.015 per minute of audio, so a 300-page boo
 | --- | --- |
 | `src/lib/pdf.ts` | PDF → chapters/paragraphs (pdf.js) |
 | `src/lib/text.ts` | Sentences, pronunciation detection, estimates, formatting |
-| `src/lib/voices.ts` | Narrators, narration instructions, and the OpenAI speech request |
+| `src/lib/voices.ts` | Engines, narrators, narration instructions, the OpenAI request |
+| `public/tts-worker.js`, `src/lib/kokoro.ts` | On-device Kokoro voice in a Web Worker (MP3-encoded with lamejs) |
+| `src/lib/deviceVoice.ts` | The phone's built-in voices (speechSynthesis) |
 | `public/sw.js` | Service worker: offline app shell and the Android share target |
 | `src/components/ConverterProvider.tsx` | Background recording queue with retries |
 | `src/components/PlayerProvider.tsx` | Playback engine: paragraph-by-paragraph audio, seeking, sleep timer, media session |
 | `src/app/{setup,review,converting,read,listen}` | Screens for one book, addressed as `?id=` |
-| `scripts/` | Copies the pdf.js worker; fixes up static-export prefetch files |
+| `scripts/` | Copies pdf.js, Kokoro, ONNX Runtime and lamejs into `public/`; fixes static-export prefetch files |
