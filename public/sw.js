@@ -1,9 +1,9 @@
 // Cadence offline support: the app shell is cached so it opens without a connection.
 // Books and audio live in IndexedDB and don't go through here.
-const CACHE = "cadence-v2";
+const CACHE = "cadence-v3";
 // The voice engine files are pinned to a package version, so they never change in place.
 const ENGINE_CACHE = "cadence-engine-v1";
-const ROUTES = ["/", "/read", "/listen", "/setup", "/review", "/converting", "/bookmarks", "/settings"];
+const ROUTES = ["/", "/read", "/listen", "/setup", "/review", "/converting", "/notebook", "/settings"];
 const EXTRA = ["/pdf.worker.min.mjs", "/icon.svg", "/icon-192.png", "/icon-512.png", "/manifest.webmanifest"];
 
 async function precache() {

@@ -47,6 +47,37 @@ export interface Bookmark {
   createdAt: number;
 }
 
+export type HighlightColor = "yellow" | "green" | "blue" | "pink";
+
+/** Characters [start, end) of one paragraph's text. Paragraph text never changes, so offsets stay valid. */
+export interface TextRange {
+  chapter: number;
+  para: number;
+  start: number;
+  end: number;
+}
+
+export interface Highlight {
+  id: string;
+  /** one range per paragraph the highlight covers, in reading order */
+  ranges: TextRange[];
+  color: HighlightColor;
+  text: string;
+  note?: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface SavedWord {
+  word: string;
+  chapter: number;
+  para: number;
+  /** the sentence it was found in */
+  context: string;
+  definition?: string;
+  createdAt: number;
+}
+
 export type BookStatus = "draft" | "converting" | "ready" | "error";
 
 export interface Book {
@@ -71,6 +102,9 @@ export interface Book {
   /** reading position, when different from listening */
   readPosition?: { chapter: number; para: number };
   bookmarks: Bookmark[];
+  /** missing on books imported before annotations existed */
+  highlights?: Highlight[];
+  words?: SavedWord[];
   audioDone: number;
   audioTotal: number;
   durationSec: number;

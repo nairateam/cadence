@@ -5,7 +5,11 @@ import { useSyncExternalStore } from "react";
 export type ReaderFont = "literata" | "newsreader" | "atkinson";
 export type ReaderTheme = "paper" | "sepia" | "grey" | "night";
 
+export type ReaderLayout = "pages" | "scroll";
+
 export interface ReaderPrefs {
+  /** turn pages like a book, or scroll one long column */
+  layout: ReaderLayout;
   size: number;
   font: ReaderFont;
   theme: ReaderTheme;
@@ -13,7 +17,7 @@ export interface ReaderPrefs {
   focus: boolean;
 }
 
-export const DEFAULT_PREFS: ReaderPrefs = { size: 19, font: "literata", theme: "paper", follow: true, focus: true };
+export const DEFAULT_PREFS: ReaderPrefs = { layout: "pages", size: 19, font: "literata", theme: "paper", follow: true, focus: true };
 
 export const READER_THEMES: Record<ReaderTheme, { label: string; bg: string; fg: string; muted: string; faint: string; line: string }> = {
   paper: { label: "Paper", bg: "#F8F5EE", fg: "#1B1916", muted: "#8A8378", faint: "#A39B8F", line: "#E4DDD0" },

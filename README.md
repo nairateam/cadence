@@ -6,7 +6,12 @@ Turn any PDF into a natural-sounding audiobook — then read it, listen to it, o
 - **Give it a voice.** Choose an engine — a free AI voice that runs on the phone, the phone's own voice, or OpenAI — then a narrator (Amara, Theo or June), a delivery style and whether to read footnotes or captions. Hear a sample of *your* book before recording.
 - **Check pronunciation.** Acronyms, mixed-case names and codes like `SaaS` or `Q3` are flagged so you can choose how they're said. Choices are saved to a personal dictionary.
 - **Listen while it records.** Chapters are recorded in the background (three at a time) and play as soon as they're ready.
-- **Read along.** The reader highlights the sentence being spoken and scrolls with the narrator. It has four page colours, three reading fonts, adjustable size and a focus mode.
+- **Read like a book.** Turn pages (swipe or tap the edges) or scroll; tap the middle for a distraction-free page with a running head. Four page colours, three reading fonts, adjustable size and a focus mode.
+- **Mark it up.** Press and hold any passage to highlight it in four colours, add a note, copy or share it as a quote, or have the narrator read from there.
+- **Look words up.** Select a word and tap Define for its meaning, pronunciation and examples (Free Dictionary API, cached for offline). Save words to build a vocabulary list.
+- **Notebook.** Each book has contents, highlights (filter by colour), bookmarks and words, with export to Markdown; the Notebook tab gathers them across all books.
+- **Search** the whole book and jump to any match.
+- **Read along.** While listening, the sentence being spoken is highlighted and pages turn with the narrator.
 - **Player.** Waveform scrubbing, ±15 s, chapter skip, 0.8–2× speed, a sleep timer and lock-screen / headphone controls.
 
 Everything (books, audio, bookmarks, your OpenAI key) is stored on your device. The app is plain static files with no server of its own.
@@ -69,4 +74,5 @@ Each paragraph is recorded once and saved; replaying is free. With OpenAI, a 300
 | `src/components/ConverterProvider.tsx` | Background recording queue with retries |
 | `src/components/PlayerProvider.tsx` | Playback engine: paragraph-by-paragraph audio, seeking, sleep timer, media session |
 | `src/app/{setup,review,converting,read,listen}` | Screens for one book, addressed as `?id=` |
+| `src/components/reader/*`, `src/lib/annotations.ts`, `src/lib/dictionary.ts` | Selection menu, highlights and notes, dictionary, notebook, search |
 | `scripts/` | Copies pdf.js, Kokoro, ONNX Runtime and lamejs into `public/`; fixes static-export prefetch files |

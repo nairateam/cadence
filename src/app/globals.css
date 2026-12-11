@@ -128,17 +128,100 @@ button:disabled {
     color 500ms ease,
     opacity 500ms ease;
 }
-.reader-text mark {
+/* The sentence being read aloud. */
+.reader-text .now {
   background: color-mix(in srgb, var(--color-highlight) 70%, transparent);
-  color: inherit;
   border-radius: 4px;
-  padding: 0.05em 0.1em;
-  margin: 0 -0.1em;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
-.theme-night .reader-text mark {
+.theme-night .reader-text .now {
   background: color-mix(in srgb, var(--color-amber) 30%, transparent);
+}
+
+/* Your highlights. Only backgrounds, so the text (and selection offsets) are untouched. */
+.reader-text .hl {
+  border-radius: 3px;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 200ms ease;
+}
+.reader-text .hl-yellow {
+  background-color: rgb(246 223 160 / 0.9);
+}
+.reader-text .hl-green {
+  background-color: rgb(191 227 200 / 0.9);
+}
+.reader-text .hl-blue {
+  background-color: rgb(201 215 248 / 0.9);
+}
+.reader-text .hl-pink {
+  background-color: rgb(246 201 214 / 0.9);
+}
+.theme-night .reader-text .hl-yellow {
+  background-color: rgb(242 181 68 / 0.32);
+}
+.theme-night .reader-text .hl-green {
+  background-color: rgb(127 196 151 / 0.3);
+}
+.theme-night .reader-text .hl-blue {
+  background-color: rgb(143 168 238 / 0.32);
+}
+.theme-night .reader-text .hl-pink {
+  background-color: rgb(229 146 172 / 0.32);
+}
+.reader-text .hl.now {
+  box-shadow: inset 0 -2px 0 var(--color-amber);
+}
+.reader-text .join-l {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.reader-text .join-r {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+/* A dot after a highlight that has a note. Drawn by CSS so it isn't part of the text. */
+.reader-text .hl-note-end::after {
+  content: "";
+  display: inline-block;
+  width: 0.42em;
+  height: 0.42em;
+  margin-left: 0.15em;
+  border-radius: 50%;
+  background: var(--color-accent);
+  vertical-align: 0.55em;
+}
+.theme-night .reader-text .hl-note-end::after {
+  background: var(--color-amber);
+}
+
+/* A passage you jumped to (search result, note). */
+@keyframes flash {
+  0%,
+  35% {
+    background-color: rgb(59 54 196 / 0.28);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+.reader-text .flash {
+  border-radius: 3px;
+  animation: flash 2.6s ease-out both;
+}
+
+/* Page-turn mode: text flows into screen-wide columns. */
+.paged .reader-text {
+  orphans: 2;
+  widows: 2;
+}
+.paged .reader-text h1 {
+  break-after: avoid;
+}
+.reader-text ::selection {
+  background: rgb(59 54 196 / 0.25);
 }
 
 input[type="range"].slider {

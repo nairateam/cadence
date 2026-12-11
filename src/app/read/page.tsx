@@ -2,28 +2,46 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   AudioLines,
   Bookmark,
   BookmarkCheck,
   ChevronDown,
+  Headphones,
   Maximize2,
+  NotebookPen,
   Pause,
   Play,
   RotateCcw,
+  Search,
   Type,
 } from "lucide-react";
 import { useBook, useBookId } from "@/lib/hooks";
 import { updateBook } from "@/lib/db";
 import { READER_FONTS, READER_THEMES, useReaderPrefs, type ReaderFont, type ReaderTheme } from "@/lib/prefs";
-import { chapterLabel, CHARS_PER_SEC, fmtClock, fmtDuration, fmtRate, isSpoken, sentenceAt, splitSentences } from "@/lib/text";
+import { chapterLabel, CHARS_PER_SEC, fmtClock, fmtDuration, fmtRate, sentenceAt, splitSentences } from "@/lib/text";
 import { NARRATORS, engineOf } from "@/lib/voices";
-import type { Book, Para } from "@/lib/types";
+import {
+  addHighlight,
+  highlightsByPara,
+  rangesFromSelection,
+  segment,
+  sentenceAround,
+  shareText,
+  singleWord,
+  type Deco,
+} from "@/lib/annotations";
+import type { Book, HighlightColor, Para, TextRange } from "@/lib/types";
 import { usePlayer, type PlayerState } from "@/components/PlayerProvider";
-import { EqIcon, ProgressBar, Sheet, Spinner, Switch, cx } from "@/components/ui";
+import { EqIcon, ProgressBar, Segmented, Sheet, Spinner, Switch, cx } from "@/components/ui";
 import { NotFound } from "@/components/NotFound";
+import { SelectionBar } from "@/components/reader/SelectionBar";
+import { HighlightSheet } from "@/components/reader/HighlightSheet";
+import { DefineSheet } from "@/components/reader/DefineSheet";
+import { NotebookSheet, type NotebookTab } from "@/components/reader/NotebookSheet";
+import { SearchPanel } from "@/components/reader/SearchPanel";
 
 export default function ReaderPage() {
   const id = useBookId();
@@ -36,8 +54,12 @@ export default function ReaderPage() {
 
 interface View {
   chapter: number;
-  /** paragraph to bring into view; -1 = top of the chapter */
-  scrollTo: number;
+  /** paragraph to bring into view; -1 = start of the chapter */
+  para: number;
+  /** open on the chapter's last page (turning back from the next chapter) */
+  atEnd?: boolean;
+  /** a passage to flash, e.g. a search result or a note you jumped to */
+  flash?: TextRange;
   nonce: number;
 }
 
@@ -45,33 +67,78 @@ interface View {
 function initialView(book: Book, player: PlayerState): View {
   const q = new URLSearchParams(window.location.search);
   const last = book.chapters.length - 1;
-  if (q.has("c")) return { chapter: Math.min(last, Number(q.get("c")) || 0), scrollTo: Number(q.get("p") ?? 0), nonce: 0 };
-  if (player.bookId === book.id) return { chapter: player.chapter, scrollTo: player.para, nonce: 0 };
+  if (q.has("c")) {
+    const c = Math.min(last, Number(q.get("c")) || 0);
+    const p = Number(q.get("p") ?? 0);
+    // &s=&e= flashes the passage you came for (a highlight from the notebook).
+    const flash = q.has("s") ? { chapter: c, para: p, start: Number(q.get("s")), end: Number(q.get("e")) } : undefined;
+    return { chapter: c, para: p, flash, nonce: 0 };
+  }
+  if (player.bookId === book.id) return { chapter: player.chapter, para: player.para, nonce: 0 };
   const pos = book.readPosition ?? book.position;
-  return { chapter: Math.min(last, pos.chapter), scrollTo: pos.para, nonce: 0 };
+  return { chapter: Math.min(last, pos.chapter), para: pos.para, nonce: 0 };
 }
+
+type Panel =
+  | { kind: "settings" }
+  | { kind: "notebook"; tab: NotebookTab }
+  | { kind: "highlight"; id: string; focusNote?: boolean }
+  | { kind: "define"; word: string; chapter: number; para: number; context: string }
+  | { kind: "search" }
+  | null;
+
+/** Horizontal padding of a page; the column gap is twice this so each page is exactly one screen wide. */
+const PAGE_PAD = 28;
 
 function Reader({ book }: { book: Book }) {
   const router = useRouter();
   const player = usePlayer();
   const [prefs, setPrefs] = useReaderPrefs();
   const theme = READER_THEMES[prefs.theme];
+  const paged = prefs.layout === "pages";
   const [view, setView] = useState(() => initialView(book, player));
   const chapter = view.chapter;
-  const [sheet, setSheet] = useState<"settings" | "chapters" | null>(null);
-  const [tapped, setTapped] = useState<number | null>(null);
+  const [panel, setPanel] = useState<Panel>(null);
+  const [chrome, setChrome] = useState(true);
   const [topPara, setTopPara] = useState(0);
-  const lastUserScroll = useRef(0);
+  const [sel, setSel] = useState<{ ranges: TextRange[]; text: string } | null>(null);
+  const [toast, setToast] = useState<{ msg: string; id: number } | null>(null);
+  const lastUserMove = useRef(0);
+  const articleRef = useRef<HTMLElement>(null);
+
+  // Pages
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const columnsRef = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const [page, setPage] = useState(0);
+  const [pages, setPages] = useState(1);
+  const [fontsTick, setFontsTick] = useState(0);
+  const drag = useRef<{ x: number; y: number; id: number; moving: boolean; dx: number } | null>(null);
+  const suppressClick = useRef(false);
 
   const listeningHere = player.bookId === book.id;
   const activePara = listeningHere && player.chapter === chapter ? player.para : null;
+  const ch = book.chapters[chapter];
+  const lastChapter = book.chapters.length - 1;
+
+  const showToast = useCallback((msg: string) => {
+    const id = Date.now();
+    setToast({ msg, id });
+    setTimeout(() => setToast((t) => (t?.id === id ? null : t)), 2200);
+  }, []);
+
+  const goChapter = useCallback((c: number, opts: { para?: number; atEnd?: boolean; flash?: TextRange } = {}) => {
+    setView((v) => ({ chapter: c, para: opts.para ?? -1, atEnd: opts.atEnd, flash: opts.flash, nonce: v.nonce + 1 }));
+    setPanel(null);
+    setSel(null);
+  }, []);
 
   // Follow the narrator into the next chapter.
   const [seenChapter, setSeenChapter] = useState(player.chapter);
   if (seenChapter !== player.chapter) {
     setSeenChapter(player.chapter);
     if (prefs.follow && listeningHere && (player.playing || player.waiting) && player.chapter !== chapter) {
-      setView((v) => ({ chapter: player.chapter, scrollTo: player.para, nonce: v.nonce + 1 }));
+      setView((v) => ({ chapter: player.chapter, para: player.para, nonce: v.nonce + 1 }));
     }
   }
 
@@ -81,25 +148,152 @@ function Reader({ book }: { book: Book }) {
     });
   }, [book.id]);
 
-  useLayoutEffect(() => {
-    const el = view.scrollTo > 0 ? document.getElementById(`p-${view.scrollTo}`) : null;
-    window.scrollTo({ top: el ? el.getBoundingClientRect().top + window.scrollY - 120 : 0 });
-  }, [view]);
-
-  // Keep the paragraph being read comfortably on screen.
+  // ---------- selection ----------
   useEffect(() => {
-    if (!prefs.follow || activePara === null || !player.playing) return;
-    if (Date.now() - lastUserScroll.current < 4000) return;
-    const el = document.getElementById(`p-${activePara}`);
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const onChange = () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        const root = articleRef.current;
+        setSel(root ? rangesFromSelection(root, chapter) : null);
+      }, 120);
+    };
+    document.addEventListener("selectionchange", onChange);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener("selectionchange", onChange);
+    };
+  }, [chapter]);
+
+  const clearSelection = () => {
+    window.getSelection()?.removeAllRanges();
+    setSel(null);
+  };
+
+  // ---------- pages: measure the viewport ----------
+  useEffect(() => {
+    if (!paged) return;
+    const el = viewportRef.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
-    if (r.top < 90 || r.bottom > window.innerHeight - 190) {
-      window.scrollTo({ top: r.top + window.scrollY - window.innerHeight * 0.3, behavior: "smooth" });
-    }
-  }, [activePara, prefs.follow, player.playing]);
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [paged]);
 
-  // Track the paragraph at the top of the screen to save the reading position.
   useEffect(() => {
+    let alive = true;
+    document.fonts?.ready.then(() => alive && setFontsTick((t) => t + 1));
+    return () => {
+      alive = false;
+    };
+  }, [prefs.font]);
+
+  /** Which page an element starts on (pages mode). */
+  const pageOf = useCallback(
+    (el: Element | null) => {
+      const col = columnsRef.current;
+      if (!el || !col || !box.w) return 0;
+      const rel = el.getBoundingClientRect().left - col.getBoundingClientRect().left - PAGE_PAD;
+      return Math.max(0, Math.floor((rel + 4) / box.w));
+    },
+    [box.w],
+  );
+
+  // Paginate whenever the chapter, the type or the screen changes, then land on the right page.
+  const topParaRef = useRef(topPara);
+  useEffect(() => {
+    topParaRef.current = topPara;
+  }, [topPara]);
+  const handledNonce = useRef(-1);
+  useLayoutEffect(() => {
+    if (!paged || !box.w || !columnsRef.current) return;
+    const col = columnsRef.current;
+    const total = pageOf(col.querySelector("[data-end]")) + 1;
+    let target: number;
+    if (handledNonce.current !== view.nonce) {
+      handledNonce.current = view.nonce;
+      const flashEl = view.flash ? col.querySelector(".flash") : null;
+      target = view.atEnd
+        ? total - 1
+        : flashEl
+          ? pageOf(flashEl)
+          : view.para > 0
+            ? pageOf(document.getElementById(`p-${view.para}`))
+            : 0;
+    } else {
+      // Same chapter re-laid out (new size or font): stay with the paragraph you were reading.
+      target = pageOf(document.getElementById(`p-${topParaRef.current}`));
+    }
+    // Measuring layout and syncing state to it is what a layout effect is for.
+    setPages(total);
+    setPage(Math.min(total - 1, target));
+  }, [paged, box.w, box.h, view, prefs.size, prefs.font, fontsTick, pageOf]);
+
+  // Move the strip of columns to the current page.
+  useLayoutEffect(() => {
+    const col = columnsRef.current;
+    if (!paged || !col) return;
+    col.style.transform = `translateX(${-page * box.w}px)`;
+  }, [page, box.w, paged]);
+
+  // The first paragraph on the page is your reading position.
+  useEffect(() => {
+    if (!paged || !columnsRef.current) return;
+    let top = 0;
+    for (const el of columnsRef.current.querySelectorAll<HTMLElement>("[data-para]")) {
+      if (pageOf(el) <= page) top = Number(el.dataset.para);
+      else break;
+    }
+    setTopPara(top);
+    const t = setTimeout(() => {
+      updateBook(book.id, (b) => {
+        b.readPosition = { chapter, para: top };
+      });
+    }, 600);
+    return () => clearTimeout(t);
+  }, [paged, page, pages, chapter, book.id, pageOf]);
+
+  const turn = useCallback(
+    (dir: 1 | -1) => {
+      lastUserMove.current = Date.now();
+      if (dir > 0) {
+        if (page < pages - 1) setPage(page + 1);
+        else if (chapter < lastChapter) goChapter(chapter + 1);
+      } else if (page > 0) setPage(page - 1);
+      else if (chapter > 0) goChapter(chapter - 1, { atEnd: true });
+    },
+    [page, pages, chapter, lastChapter, goChapter],
+  );
+
+  useEffect(() => {
+    if (!paged) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (panel || (e.target as HTMLElement)?.closest("input,textarea")) return;
+      if (["ArrowRight", "PageDown", " "].includes(e.key)) {
+        e.preventDefault();
+        turn(1);
+      } else if (["ArrowLeft", "PageUp"].includes(e.key)) {
+        e.preventDefault();
+        turn(-1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [paged, panel, turn]);
+
+  // ---------- scroll mode ----------
+  useLayoutEffect(() => {
+    if (paged) return;
+    const el = view.flash
+      ? document.querySelector(".flash")
+      : view.para > 0
+        ? document.getElementById(`p-${view.para}`)
+        : null;
+    window.scrollTo({ top: el ? el.getBoundingClientRect().top + window.scrollY - (view.flash ? window.innerHeight * 0.35 : 120) : 0 });
+  }, [view, paged]);
+
+  useEffect(() => {
+    if (paged) return;
     let saveTimer: ReturnType<typeof setTimeout> | undefined;
     const onScroll = () => {
       let top = 0;
@@ -117,7 +311,7 @@ function Reader({ book }: { book: Book }) {
         });
       }, 800);
     };
-    const markUser = () => (lastUserScroll.current = Date.now());
+    const markUser = () => (lastUserMove.current = Date.now());
     window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("wheel", markUser, { passive: true });
     window.addEventListener("touchmove", markUser, { passive: true });
@@ -127,15 +321,137 @@ function Reader({ book }: { book: Book }) {
       window.removeEventListener("wheel", markUser);
       window.removeEventListener("touchmove", markUser);
     };
-  }, [chapter, book.id]);
+  }, [paged, chapter, book.id]);
 
-  const goChapter = (c: number) => {
-    setView((v) => ({ chapter: c, scrollTo: -1, nonce: v.nonce + 1 }));
-    setTapped(null);
-    setSheet(null);
+  // ---------- follow the narrator ----------
+  const fraction = player.segDuration ? player.offset / player.segDuration : 0;
+  const sentenceIdx = activePara !== null ? sentenceAt(ch.paras[activePara]?.text ?? "", fraction) : -1;
+  useEffect(() => {
+    if (!prefs.follow || activePara === null || !player.playing) return;
+    if (Date.now() - lastUserMove.current < 4000) return;
+    const el = document.querySelector(".reader-text .now") ?? document.getElementById(`p-${activePara}`);
+    if (!el) return;
+    if (paged) {
+      const p = pageOf(el);
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      if (p !== page) setPage(p);
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    if (r.top < 90 || r.bottom > window.innerHeight - 190) {
+      window.scrollTo({ top: r.top + window.scrollY - window.innerHeight * 0.3, behavior: "smooth" });
+    }
+  }, [activePara, sentenceIdx, prefs.follow, player.playing, paged, page, pageOf]);
+
+  // ---------- taps and swipes ----------
+  const onTap = (e: React.MouseEvent) => {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    if (!window.getSelection()?.isCollapsed) return;
+    const hl = (e.target as HTMLElement).closest<HTMLElement>("[data-hl]");
+    if (hl?.dataset.hl) {
+      setPanel({ kind: "highlight", id: hl.dataset.hl });
+      return;
+    }
+    if ((e.target as HTMLElement).closest("button,a")) return;
+    if (paged && viewportRef.current) {
+      const r = viewportRef.current.getBoundingClientRect();
+      const x = (e.clientX - r.left) / r.width;
+      if (x < 0.25) return turn(-1);
+      if (x > 0.75) return turn(1);
+    }
+    setChrome((c) => !c);
   };
 
-  const ch = book.chapters[chapter];
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (!paged || e.pointerType === "mouse") return;
+    drag.current = { x: e.clientX, y: e.clientY, id: e.pointerId, moving: false, dx: 0 };
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    const col = columnsRef.current;
+    if (!d || !col || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.x;
+    const dy = e.clientY - d.y;
+    if (!d.moving) {
+      if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) || !window.getSelection()?.isCollapsed) return;
+      d.moving = true;
+      col.style.transition = "none";
+    }
+    d.dx = dx;
+    col.style.transform = `translateX(${-page * box.w + dx}px)`;
+  };
+  const onPointerEnd = () => {
+    const d = drag.current;
+    const col = columnsRef.current;
+    drag.current = null;
+    if (!d?.moving || !col) return;
+    suppressClick.current = true;
+    col.style.transition = "";
+    if (d.dx < -50) turn(1);
+    else if (d.dx > 50) turn(-1);
+    col.style.transform = `translateX(${-page * box.w}px)`;
+  };
+
+  // ---------- selection actions ----------
+  const quoteOf = (text: string) => `“${text}”\n— ${book.title}${book.author ? `, ${book.author}` : ""}`;
+  const selWord = sel ? singleWord(sel.text) : null;
+  const hasAudio = book.status !== "draft";
+  const selectionBar = sel && !panel && (
+    <SelectionBar
+      onColor={async (c: HighlightColor) => {
+        await addHighlight(book.id, sel.ranges, sel.text, c);
+        clearSelection();
+      }}
+      onNote={async () => {
+        const h = await addHighlight(book.id, sel.ranges, sel.text, "yellow");
+        clearSelection();
+        setPanel({ kind: "highlight", id: h.id, focusNote: true });
+      }}
+      onDefine={
+        selWord
+          ? () => {
+              const r = sel.ranges[0];
+              const text = ch.paras[r.para]?.text ?? "";
+              setPanel({ kind: "define", word: selWord, chapter: r.chapter, para: r.para, context: sentenceAround(text, r.start) });
+              clearSelection();
+            }
+          : undefined
+      }
+      onCopy={async () => {
+        await navigator.clipboard?.writeText(quoteOf(sel.text));
+        clearSelection();
+        showToast("Copied");
+      }}
+      onShare={async () => {
+        const r = await shareText(quoteOf(sel.text), book.title);
+        clearSelection();
+        if (r === "copied") showToast("Copied to share");
+      }}
+      onListen={
+        hasAudio
+          ? () => {
+              lastUserMove.current = 0;
+              player.load(book.id, { chapter, para: sel.ranges[0].para }, true);
+              clearSelection();
+            }
+          : undefined
+      }
+    />
+  );
+
+  // ---------- progress ----------
+  const charsBefore = useMemo(() => {
+    const out = [0];
+    for (const c of book.chapters) out.push(out[out.length - 1] + c.paras.reduce((n, p) => n + p.text.length, 0));
+    return out;
+  }, [book.chapters]);
+  const totalChars = charsBefore[charsBefore.length - 1] || 1;
+  const chapterChars = charsBefore[chapter + 1] - charsBefore[chapter];
+  const inChapter = paged ? (page + 1) / pages : (topPara + 1) / Math.max(1, ch.paras.length);
+  const bookFraction = (charsBefore[chapter] + inChapter * chapterChars) / totalChars;
   const remainingSec = useMemo(() => {
     let chars = 0;
     ch.paras.forEach((p, i) => {
@@ -150,121 +466,259 @@ function Reader({ book }: { book: Book }) {
       const i = b.bookmarks.findIndex((x) => x.chapter === chapter && x.para === topPara);
       if (i >= 0) b.bookmarks.splice(i, 1);
       else b.bookmarks.push({ chapter, para: topPara, createdAt: Date.now() });
-    });
+    }).then(() => showToast(bookmarked ? "Bookmark removed" : "Page bookmarked"));
 
-  const fraction = player.segDuration ? player.offset / player.segDuration : 0;
-  const hasAudio = book.status !== "draft";
+  // ---------- decorations ----------
+  const hlByPara = useMemo(() => highlightsByPara(book, chapter), [book, chapter]);
+  const decosFor = (i: number, text: string): Deco[] => {
+    const list = [...(hlByPara.get(i) ?? [])];
+    if (activePara === i && sentenceIdx >= 0) {
+      const s = splitSentences(text)[sentenceIdx];
+      if (s) list.push({ start: s.start, end: s.end, className: "now" });
+    }
+    const f = view.flash;
+    if (f && f.chapter === chapter && f.para === i) list.push({ start: f.start, end: f.end, className: "flash" });
+    return list;
+  };
+
   const firstIsTitle = ch.paras[0]?.kind === "title";
   const night = prefs.theme === "night";
+  const narrator = engineOf(book.options) === "device" ? "Your phone" : NARRATORS[book.options.voice].name;
+  const highlight = panel?.kind === "highlight" ? (book.highlights ?? []).find((h) => h.id === panel.id) : undefined;
+
+  const article = (
+    <article
+      ref={articleRef}
+      key={chapter}
+      className={cx("reader-text", !paged && "fade-up px-7 pt-7 pb-56")}
+      style={{ fontFamily: READER_FONTS[prefs.font].css, fontSize: prefs.size, lineHeight: 1.62 }}
+    >
+      <header className="pb-2" style={{ fontSize: 16, marginBottom: prefs.size * 1.1, breakAfter: "avoid" }}>
+        <span
+          className="mb-2.5 block font-sans text-[11px] font-semibold tracking-[0.18em] text-accent uppercase"
+          style={night ? { color: "var(--color-amber)" } : undefined}
+        >
+          {chapterLabel(chapter + 1)}
+        </span>
+        <h1
+          id={firstIsTitle ? "p-0" : undefined}
+          data-para={firstIsTitle ? 0 : undefined}
+          data-ptext={firstIsTitle ? 0 : undefined}
+          className={cx("text-[30px] leading-[1.15] font-medium tracking-[-0.02em] transition-colors", activePara === 0 && firstIsTitle && "text-accent")}
+        >
+          {firstIsTitle ? <Decorated text={ch.paras[0].text} decos={decosFor(0, ch.paras[0].text)} /> : ch.title}
+        </h1>
+      </header>
+      {ch.paras.map((p, i) =>
+        p.kind === "title" && i === 0 ? null : (
+          <Paragraph
+            key={i}
+            index={i}
+            para={p}
+            theme={theme}
+            gap={prefs.size * 1.1}
+            focus={prefs.focus}
+            active={activePara === i}
+            past={activePara !== null && i < activePara}
+            decos={decosFor(i, p.text)}
+            narrator={narrator}
+            playing={player.playing}
+            waiting={player.waiting}
+            fallback={player.fallback}
+          />
+        ),
+      )}
+      <nav className="mt-10 flex flex-col gap-3 font-sans" style={{ fontSize: 14, breakInside: "avoid" }}>
+        {chapter < lastChapter ? (
+          <button
+            type="button"
+            onClick={() => goChapter(chapter + 1)}
+            className="press flex items-center justify-between gap-4 rounded-[20px] border p-5 text-left"
+            style={{ borderColor: theme.line }}
+          >
+            <span className="flex min-w-0 flex-col gap-1">
+              <span className="text-xs" style={{ color: theme.faint }}>
+                Next · {chapterLabel(chapter + 2)}
+              </span>
+              <span className="truncate font-serif text-lg font-semibold">{book.chapters[chapter + 1].title}</span>
+            </span>
+            <ArrowRight size={20} className="shrink-0" />
+          </button>
+        ) : (
+          <p className="py-4 text-center font-serif text-lg" style={{ color: theme.muted }}>
+            The end.
+          </p>
+        )}
+      </nav>
+      <span data-end className="block h-px" />
+    </article>
+  );
+
+  const headerButtons = (
+    <div className="flex">
+      <HeaderBtn label={bookmarked ? "Remove bookmark" : "Bookmark this page"} onClick={toggleBookmark}>
+        {bookmarked ? <BookmarkCheck size={19} className="text-accent" fill="currentColor" /> : <Bookmark size={19} />}
+      </HeaderBtn>
+      <HeaderBtn label="Search in book" onClick={() => setPanel({ kind: "search" })}>
+        <Search size={19} />
+      </HeaderBtn>
+      <HeaderBtn label="Notebook" onClick={() => setPanel({ kind: "notebook", tab: "highlights" })}>
+        <NotebookPen size={19} />
+      </HeaderBtn>
+      <HeaderBtn label="Text settings" onClick={() => setPanel({ kind: "settings" })} active={panel?.kind === "settings"}>
+        <Type size={19} />
+      </HeaderBtn>
+    </div>
+  );
+
+  const header = (
+    <header
+      className={cx(
+        "pt-safe z-30 flex items-center justify-between gap-1 px-3 pb-1.5 transition-[transform,opacity] duration-300",
+        !paged && "sticky top-0 backdrop-blur-xl",
+        !paged && !chrome && "-translate-y-full",
+      )}
+      style={{ background: paged ? theme.bg : `color-mix(in srgb, ${theme.bg} 85%, transparent)` }}
+    >
+      {paged && !chrome ? (
+        // Running head, as in a printed book.
+        <p className="w-full py-[9px] text-center text-[11px] tracking-[0.12em] uppercase" style={{ color: theme.faint }}>
+          {ch.title}
+        </p>
+      ) : (
+        <>
+          <HeaderBtn label="Close" onClick={() => router.push("/")}>
+            <ChevronDown size={20} />
+          </HeaderBtn>
+          <button
+            type="button"
+            onClick={() => setPanel({ kind: "notebook", tab: "contents" })}
+            className="flex min-w-0 flex-1 flex-col items-center px-1"
+          >
+            <span className="max-w-full truncate text-[13px] font-semibold">{book.title}</span>
+            <span className="max-w-full truncate text-[11px]" style={{ color: theme.faint }}>
+              Ch. {chapter + 1} · {ch.title}
+            </span>
+          </button>
+          {headerButtons}
+        </>
+      )}
+    </header>
+  );
+
+  const sheets = (
+    <>
+      <Sheet open={panel?.kind === "settings"} onClose={() => setPanel(null)}>
+        <ReaderSettings prefs={prefs} setPrefs={setPrefs} />
+      </Sheet>
+      <Sheet open={panel?.kind === "notebook"} onClose={() => setPanel(null)}>
+        {panel?.kind === "notebook" && (
+          <NotebookSheet
+            book={book}
+            chapter={chapter}
+            playingChapter={listeningHere ? player.chapter : null}
+            initialTab={panel.tab}
+            onGo={(c, p, flash) => goChapter(c, { para: p, flash })}
+            onOpenHighlight={(id) => setPanel({ kind: "highlight", id })}
+            onToast={showToast}
+          />
+        )}
+      </Sheet>
+      <Sheet open={panel?.kind === "highlight" && Boolean(highlight)} onClose={() => setPanel(null)}>
+        {highlight && panel?.kind === "highlight" && (
+          <HighlightSheet
+            key={highlight.id}
+            book={book}
+            highlight={highlight}
+            focusNote={panel.focusNote}
+            onClose={() => setPanel(null)}
+            onToast={showToast}
+          />
+        )}
+      </Sheet>
+      <Sheet open={panel?.kind === "define"} onClose={() => setPanel(null)}>
+        {panel?.kind === "define" && (
+          <DefineSheet key={panel.word} book={book} word={panel.word} chapter={panel.chapter} para={panel.para} context={panel.context} />
+        )}
+      </Sheet>
+      {panel?.kind === "search" && (
+        <SearchPanel book={book} onClose={() => setPanel(null)} onGo={(hit) => goChapter(hit.chapter, { para: hit.para, flash: hit })} />
+      )}
+      {selectionBar}
+      {toast && (
+        <div className="pointer-events-none fixed inset-x-0 top-[max(env(safe-area-inset-top),12px)] z-[60] mx-auto flex max-w-[440px] justify-center px-4">
+          <span key={toast.id} className="fade-up rounded-full bg-night px-4 py-2 text-[13px] font-medium text-paper shadow-lg">
+            {toast.msg}
+          </span>
+        </div>
+      )}
+    </>
+  );
+
+  if (paged) {
+    const ticks = charsBefore.slice(1, -1).map((c) => c / totalChars);
+    return (
+      <main className={cx("flex h-dvh flex-col overflow-hidden transition-colors duration-500", night && "theme-night")} style={{ background: theme.bg, color: theme.fg }}>
+        {header}
+        <div
+          ref={viewportRef}
+          className="relative min-h-0 flex-1 touch-pan-y overflow-hidden"
+          onClick={onTap}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerEnd}
+          onPointerCancel={onPointerEnd}
+        >
+          <div
+            ref={columnsRef}
+            className="paged h-full transition-transform duration-300 ease-out"
+            style={{
+              width: box.w || "100%",
+              columnWidth: box.w ? box.w - PAGE_PAD * 2 : undefined,
+              columnGap: PAGE_PAD * 2,
+              columnFill: "auto",
+              padding: `20px ${PAGE_PAD}px 8px`,
+            }}
+          >
+            {article}
+          </div>
+        </div>
+        <footer className="pb-safe flex flex-col gap-2.5 px-7 pt-2.5">
+          <div className="relative h-[3px] rounded-full" style={{ background: theme.line }}>
+            <div className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-300" style={{ width: `${bookFraction * 100}%`, background: theme.fg }} />
+            {ticks.map((t, i) => (
+              <span key={i} className="absolute -top-0.5 h-[7px] w-px" style={{ left: `${t * 100}%`, background: theme.faint }} />
+            ))}
+          </div>
+          <div className="flex h-9 items-center justify-between gap-3 text-xs">
+            <span className="font-semibold tabular-nums" style={{ color: theme.muted }}>
+              Page {page + 1} of {pages}
+            </span>
+            <span className={cx("truncate transition-opacity", !chrome && "opacity-0")} style={{ color: theme.faint }}>
+              {fmtDuration(remainingSec)} left in chapter
+            </span>
+            <div className={cx("transition-opacity", !chrome && "pointer-events-none opacity-0")}>
+              <ListenPill book={book} chapter={chapter} startPara={topPara} hasAudio={hasAudio} />
+            </div>
+          </div>
+        </footer>
+        {sheets}
+      </main>
+    );
+  }
 
   return (
-    <main
-      className={cx("min-h-dvh transition-colors duration-500", night && "theme-night")}
-      style={{ background: theme.bg, color: theme.fg }}
-    >
-      <header
-        className="pt-safe sticky top-0 z-30 flex items-center justify-between px-5 pb-2 backdrop-blur-xl"
-        style={{ background: `color-mix(in srgb, ${theme.bg} 85%, transparent)` }}
-      >
-        <HeaderBtn label="Close" onClick={() => router.push("/")}>
-          <ChevronDown size={20} />
-        </HeaderBtn>
-        <button type="button" onClick={() => setSheet("chapters")} className="flex min-w-0 flex-col items-center px-2">
-          <span className="max-w-[200px] truncate text-[13px] font-semibold">{book.title}</span>
-          <span className="text-[11px]" style={{ color: theme.faint }}>
-            Chapter {chapter + 1} of {book.chapters.length}
-          </span>
-        </button>
-        <div className="flex">
-          <HeaderBtn label={bookmarked ? "Remove bookmark" : "Bookmark"} onClick={toggleBookmark}>
-            {bookmarked ? <BookmarkCheck size={20} className="text-accent" fill="currentColor" /> : <Bookmark size={20} />}
-          </HeaderBtn>
-          <HeaderBtn label="Text settings" onClick={() => setSheet("settings")} active={sheet === "settings"}>
-            <Type size={20} />
-          </HeaderBtn>
-        </div>
-      </header>
-
-      <article
-        key={chapter}
-        className="reader-text fade-up flex flex-col px-7 pt-7 pb-56"
-        style={{ fontFamily: READER_FONTS[prefs.font].css, fontSize: prefs.size, lineHeight: 1.62, gap: prefs.size * 1.1 }}
-      >
-        <div className="flex flex-col gap-2.5 pb-2" style={{ fontSize: 16 }}>
-          <span className="font-sans text-[11px] font-semibold tracking-[0.18em] text-accent uppercase" style={night ? { color: "var(--color-amber)" } : undefined}>
-            {chapterLabel(chapter + 1)}
-          </span>
-          <h1
-            id={firstIsTitle ? "p-0" : undefined}
-            data-para={firstIsTitle ? 0 : undefined}
-            className={cx("text-[30px] leading-[1.15] font-medium tracking-[-0.02em] transition-colors", activePara === 0 && firstIsTitle && "text-accent")}
-          >
-            {ch.title}
-          </h1>
-        </div>
-        {ch.paras.map((p, i) =>
-          p.kind === "title" && i === 0 ? null : (
-            <Paragraph
-              key={i}
-              index={i}
-              para={p}
-              book={book}
-              theme={theme}
-              focus={prefs.focus}
-              active={activePara === i}
-              past={activePara !== null && i < activePara}
-              sentence={activePara === i ? sentenceAt(p.text, fraction) : -1}
-              narrator={engineOf(book.options) === "device" ? "Your phone" : NARRATORS[book.options.voice].name}
-              playing={player.playing}
-              waiting={player.waiting}
-              fallback={player.fallback}
-              tapped={tapped === i}
-              onTap={() => setTapped(tapped === i ? null : i)}
-              onPlay={() => {
-                setTapped(null);
-                lastUserScroll.current = 0;
-                player.load(book.id, { chapter, para: i }, true);
-              }}
-              canPlay={hasAudio && isSpoken(p, book.options)}
-            />
-          ),
+    <main className={cx("min-h-dvh transition-colors duration-500", night && "theme-night")} style={{ background: theme.bg, color: theme.fg }} onClick={onTap}>
+      {header}
+      {article}
+      <div
+        className={cx(
+          "pointer-events-none fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[440px] transition-transform duration-300",
+          !chrome && "translate-y-full",
         )}
-
-        <nav className="mt-10 flex flex-col gap-3 font-sans" style={{ fontSize: 14 }}>
-          {chapter < book.chapters.length - 1 ? (
-            <button
-              type="button"
-              onClick={() => goChapter(chapter + 1)}
-              className="press flex items-center justify-between gap-4 rounded-[20px] border p-5 text-left"
-              style={{ borderColor: theme.line }}
-            >
-              <span className="flex min-w-0 flex-col gap-1">
-                <span className="text-xs" style={{ color: theme.faint }}>
-                  Next · {chapterLabel(chapter + 2)}
-                </span>
-                <span className="truncate font-serif text-lg font-semibold">{book.chapters[chapter + 1].title}</span>
-              </span>
-              <ArrowRight size={20} className="shrink-0" />
-            </button>
-          ) : (
-            <p className="py-4 text-center font-serif text-lg" style={{ color: theme.muted }}>
-              The end.
-            </p>
-          )}
-          {chapter > 0 && (
-            <button type="button" onClick={() => goChapter(chapter - 1)} className="py-2 text-center font-semibold" style={{ color: theme.muted }}>
-              Previous chapter
-            </button>
-          )}
-        </nav>
-      </article>
-
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 mx-auto max-w-[440px]">
-        <div
-          className="flex justify-between px-7 pt-6 pb-2 text-[11px]"
-          style={{ color: theme.faint, background: `linear-gradient(to bottom, transparent, ${theme.bg} 60%)` }}
-        >
-          <span>{Math.round(((chapter + (topPara + 1) / Math.max(1, ch.paras.length)) / book.chapters.length) * 100)}% of book</span>
+      >
+        <div className="flex justify-between px-7 pt-6 pb-2 text-[11px]" style={{ color: theme.faint, background: `linear-gradient(to bottom, transparent, ${theme.bg} 60%)` }}>
+          <span>{Math.round(bookFraction * 100)}% of book</span>
           <span>{fmtDuration(remainingSec)} left in chapter</span>
         </div>
         <div className="pb-safe pointer-events-auto px-4" style={{ background: theme.bg }}>
@@ -282,28 +736,7 @@ function Reader({ book }: { book: Book }) {
           )}
         </div>
       </div>
-
-      <Sheet open={sheet === "settings"} onClose={() => setSheet(null)}>
-        <ReaderSettings prefs={prefs} setPrefs={setPrefs} />
-      </Sheet>
-      <Sheet open={sheet === "chapters"} onClose={() => setSheet(null)}>
-        <h2 className="pb-3 font-serif text-[22px] font-semibold">Chapters</h2>
-        <ol className="flex flex-col pb-4">
-          {book.chapters.map((c, i) => (
-            <li key={i}>
-              <button
-                type="button"
-                onClick={() => goChapter(i)}
-                className={cx("flex w-full items-center gap-3 border-b border-line py-3 text-left", i === chapter && "text-accent")}
-              >
-                <span className="w-6 text-xs text-ink-3">{i + 1}</span>
-                <span className="flex-1 truncate text-[15px] font-medium">{c.title}</span>
-                {listeningHere && player.chapter === i && <EqIcon className="text-accent" />}
-              </button>
-            </li>
-          ))}
-        </ol>
-      </Sheet>
+      {sheets}
     </main>
   );
 }
@@ -314,10 +747,32 @@ function HeaderBtn({ label, onClick, children, active }: { label: string; onClic
       type="button"
       aria-label={label}
       onClick={onClick}
-      className={cx("press grid size-9 place-items-center rounded-full", active && "bg-accent-soft text-accent")}
+      className={cx("press grid size-9 shrink-0 place-items-center rounded-full", active && "bg-accent-soft text-accent")}
     >
       {children}
     </button>
+  );
+}
+
+function Decorated({ text, decos }: { text: string; decos: Deco[] }) {
+  if (!decos.length) return <>{text}</>;
+  return (
+    <>
+      {segment(text, decos).map((s, i, all) =>
+        s.classNames.length ? (
+          <span
+            key={s.start}
+            // Pieces of one highlight that touch are drawn as one shape (no rounded seam between them).
+            className={cx(s.classNames.join(" "), s.hl && all[i - 1]?.hl === s.hl && "join-l", s.hl && all[i + 1]?.hl === s.hl && "join-r")}
+            data-hl={s.hl}
+          >
+            {s.text}
+          </span>
+        ) : (
+          <span key={s.start}>{s.text}</span>
+        ),
+      )}
+    </>
   );
 }
 
@@ -325,67 +780,50 @@ function Paragraph({
   index,
   para,
   theme,
+  gap,
   focus,
   active,
   past,
-  sentence,
+  decos,
   narrator,
   playing,
   waiting,
   fallback,
-  tapped,
-  onTap,
-  onPlay,
-  canPlay,
 }: {
   index: number;
   para: Para;
-  book: Book;
   theme: (typeof READER_THEMES)[ReaderTheme];
+  gap: number;
   focus: boolean;
   active: boolean;
   past: boolean;
-  sentence: number;
+  decos: Deco[];
   narrator: string;
   playing: boolean;
   waiting: boolean;
   fallback: boolean;
-  tapped: boolean;
-  onTap: () => void;
-  onPlay: () => void;
-  canPlay: boolean;
 }) {
   const color = focus && past ? theme.muted : theme.fg;
   const small = para.kind === "footnote" || para.kind === "caption";
   const heading = para.kind === "h" || para.kind === "title";
-
-  let body: React.ReactNode = para.text;
-  if (active && sentence >= 0) {
-    const ss = splitSentences(para.text);
-    body = ss.map((s, i) => (i === sentence ? <mark key={i}>{s.text}</mark> : <span key={i}>{s.text}</span>));
-  }
 
   return (
     <div
       id={`p-${index}`}
       data-para={index}
       className={cx("relative scroll-mt-28 transition-[padding] duration-300", active && "border-l-[3px] border-amber pl-4")}
+      style={{ marginBottom: gap, breakInside: heading ? "avoid" : undefined, breakAfter: heading ? "avoid" : undefined }}
     >
       <p
-        onClick={onTap}
-        className={cx(
-          "cursor-text",
-          heading && "pt-2 font-semibold",
-          small && "font-sans",
-          para.kind === "caption" && "italic",
-        )}
+        data-ptext={index}
+        className={cx(heading && "pt-2 font-semibold", small && "font-sans", para.kind === "caption" && "italic")}
         style={{
           color: small ? theme.muted : color,
           fontSize: heading ? "1.08em" : small ? "0.72em" : undefined,
           lineHeight: small ? 1.5 : undefined,
         }}
       >
-        {body}
+        <Decorated text={para.text} decos={decos} />
       </p>
       {active && (
         <span className="now-tag mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-highlight/50 px-2.5 py-1 font-sans text-[11px] font-semibold text-[#8A5A00]">
@@ -399,14 +837,35 @@ function Paragraph({
                 : `Paused · ${narrator}`}
         </span>
       )}
-      {tapped && canPlay && !active && (
-        <button
-          type="button"
-          onClick={onPlay}
-          className="fade-up mt-2.5 flex items-center gap-1.5 rounded-full bg-ink px-3 py-1.5 font-sans text-xs font-semibold text-paper"
-        >
-          <Play size={12} fill="currentColor" /> Play from here
-        </button>
+    </div>
+  );
+}
+
+/** The compact listening control under a page. */
+function ListenPill({ book, chapter, startPara, hasAudio }: { book: Book; chapter: number; startPara: number; hasAudio: boolean }) {
+  const player = usePlayer();
+  const here = player.bookId === book.id;
+  if (!hasAudio)
+    return (
+      <Link href={`/setup?id=${book.id}`} className="press flex items-center gap-1.5 rounded-full bg-night px-3 py-[7px] font-semibold text-paper">
+        <Headphones size={13} /> Listen
+      </Link>
+    );
+  const active = here && (player.playing || player.waiting);
+  return (
+    <div className="flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => (here ? player.toggle() : player.load(book.id, { chapter, para: startPara }, true))}
+        className="press flex items-center gap-1.5 rounded-full bg-night px-3 py-[7px] font-semibold text-paper"
+      >
+        {here && player.waiting ? <Spinner size={12} /> : active ? <Pause size={13} fill="currentColor" /> : <Headphones size={13} />}
+        {active ? "Pause" : here ? "Resume" : "Listen"}
+      </button>
+      {here && (
+        <Link href={`/listen?id=${book.id}`} aria-label="Open player" className="press grid size-8 place-items-center rounded-full">
+          <Maximize2 size={15} />
+        </Link>
       )}
     </div>
   );
@@ -469,6 +928,14 @@ function ReaderSettings({
   return (
     <div className="flex flex-col gap-[22px] pb-4">
       <h2 className="font-serif text-[22px] font-semibold">Reading</h2>
+      <Segmented
+        value={prefs.layout}
+        onChange={(v) => setPrefs({ layout: v })}
+        options={[
+          { value: "pages", label: "Turn pages" },
+          { value: "scroll", label: "Scroll" },
+        ]}
+      />
       <div className="flex items-center gap-3.5">
         <span className="font-serif text-sm text-ink-2">A</span>
         <input
@@ -526,7 +993,7 @@ function ReaderSettings({
       </div>
       <div>
         {[
-          { k: "follow" as const, label: "Follow the narrator", hint: "Highlight & auto-scroll while listening" },
+          { k: "follow" as const, label: "Follow the narrator", hint: "Highlight & turn pages while listening" },
           { k: "focus" as const, label: "Focus mode", hint: "Fade paragraphs you’ve passed" },
         ].map((t, i) => (
           <div key={t.k} className={cx("flex items-center gap-3 py-2.5", i === 0 && "border-b border-line")}>
@@ -538,6 +1005,9 @@ function ReaderSettings({
           </div>
         ))}
       </div>
+      <p className="text-xs leading-snug text-ink-3">
+        Tip: press and hold any word or passage to highlight it, add a note, or look up a word.
+      </p>
     </div>
   );
 }
