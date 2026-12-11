@@ -3,13 +3,22 @@
 import { useSyncExternalStore } from "react";
 
 export type ReaderFont = "literata" | "newsreader" | "atkinson";
-export type ReaderTheme = "paper" | "sepia" | "grey" | "night";
+export type ReaderTheme = "paper" | "cream" | "sepia" | "grey" | "dusk" | "night";
 
 export type ReaderLayout = "pages" | "scroll";
+export type PageTransition = "curl" | "slide" | "fade" | "none";
 
 export interface ReaderPrefs {
   /** turn pages like a book, or scroll one long column */
   layout: ReaderLayout;
+  /** set once you've picked a mode, so the first-run question isn't asked again */
+  layoutChosen: boolean;
+  /** how a page (or, scrolling, a chapter) changes */
+  transition: PageTransition;
+  /** a soft paper sound on each page turn */
+  sound: boolean;
+  /** 0–100: an amber tint over any page colour, like a night light */
+  warmth: number;
   size: number;
   font: ReaderFont;
   theme: ReaderTheme;
@@ -17,13 +26,24 @@ export interface ReaderPrefs {
   focus: boolean;
 }
 
-export const DEFAULT_PREFS: ReaderPrefs = { layout: "pages", size: 19, font: "literata", theme: "paper", follow: true, focus: true };
+export const DEFAULT_PREFS: ReaderPrefs = {
+  layout: "pages",
+  layoutChosen: false,
+  transition: "curl",
+  sound: true,
+  warmth: 0,
+  size: 19, font: "literata", theme: "paper", follow: true, focus: true };
 
-export const READER_THEMES: Record<ReaderTheme, { label: string; bg: string; fg: string; muted: string; faint: string; line: string }> = {
+export const READER_THEMES: Record<
+  ReaderTheme,
+  { label: string; bg: string; fg: string; muted: string; faint: string; line: string; dark?: boolean }
+> = {
   paper: { label: "Paper", bg: "#F8F5EE", fg: "#1B1916", muted: "#8A8378", faint: "#A39B8F", line: "#E4DDD0" },
-  sepia: { label: "Sepia", bg: "#EFE4CC", fg: "#3D3122", muted: "#857358", faint: "#9C8B70", line: "#DCCDAE" },
+  cream: { label: "Cream", bg: "#F5EAD3", fg: "#2E2418", muted: "#8A7657", faint: "#A28E6E", line: "#E3D3B3" },
+  sepia: { label: "Sepia", bg: "#EADCBF", fg: "#3D3122", muted: "#857358", faint: "#9C8B70", line: "#D8C6A2" },
   grey: { label: "Grey", bg: "#E2E0DB", fg: "#1B1916", muted: "#77736C", faint: "#8F8A82", line: "#CFCBC3" },
-  night: { label: "Night", bg: "#14120F", fg: "#E8E1D4", muted: "#8A8378", faint: "#6E675D", line: "#2C2823" },
+  dusk: { label: "Dusk", bg: "#2A211A", fg: "#EBDDC5", muted: "#A08E74", faint: "#7E6E58", line: "#3E3227", dark: true },
+  night: { label: "Night", bg: "#14120F", fg: "#E8E1D4", muted: "#8A8378", faint: "#6E675D", line: "#2C2823", dark: true },
 };
 
 export const READER_FONTS: Record<ReaderFont, { label: string; css: string }> = {
@@ -32,7 +52,7 @@ export const READER_FONTS: Record<ReaderFont, { label: string; css: string }> = 
   atkinson: { label: "Atkinson", css: "var(--font-atkinson)" },
 };
 
-function createStore<T>(key: string, fallback: T) {
+export function createStore<T>(key: string, fallback: T) {
   const listeners = new Set<() => void>();
   let cache: T | undefined;
   const read = (): T => {

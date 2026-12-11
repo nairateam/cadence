@@ -6,7 +6,8 @@ Turn any PDF into a natural-sounding audiobook — then read it, listen to it, o
 - **Give it a voice.** Choose an engine — a free AI voice that runs on the phone, the phone's own voice, or OpenAI — then a narrator (Amara, Theo or June), a delivery style and whether to read footnotes or captions. Hear a sample of *your* book before recording.
 - **Check pronunciation.** Acronyms, mixed-case names and codes like `SaaS` or `Q3` are flagged so you can choose how they're said. Choices are saved to a personal dictionary.
 - **Listen while it records.** Chapters are recorded in the background (three at a time) and play as soon as they're ready.
-- **Read like a book.** Turn pages (swipe or tap the edges) or scroll; tap the middle for a distraction-free page with a running head. Four page colours, three reading fonts, adjustable size and a focus mode.
+- **Read your way.** Horizontal mode turns pages (swipe or tap the edges) with a curl, slide or fade and an optional paper sound; vertical mode scrolls each chapter. Tap the middle for a distraction-free page with a running head. Six page colours including warm Cream and Dusk, a warmth slider, three reading fonts, adjustable size and a focus mode.
+- **Daily reading goal.** Pick 10–60 minutes a day; reading and listening time counts. The Library shows today's progress and your streak, with a week chart.
 - **Mark it up.** Press and hold any passage to highlight it in four colours, add a note, copy or share it as a quote, or have the narrator read from there.
 - **Look words up.** Select a word and tap Define for its meaning, pronunciation and examples (Free Dictionary API, cached for offline). Save words to build a vocabulary list.
 - **Notebook.** Each book has contents, highlights (filter by colour), bookmarks and words, with export to Markdown; the Notebook tab gathers them across all books.

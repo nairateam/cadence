@@ -268,3 +268,28 @@ input[type="range"].slider::-moz-range-thumb {
   background: rgb(242 181 68 / 0.14);
   color: var(--color-amber);
 }
+
+/* Page turns: a snapshot of the old page animated over the new one. */
+.turn-sheet {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+.turn-shade {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  background: linear-gradient(to left, rgb(0 0 0 / 0.22), rgb(0 0 0 / 0.04) 55%, transparent);
+}
+.turn-shade-back {
+  background: linear-gradient(to right, rgb(0 0 0 / 0.22), rgb(0 0 0 / 0.04) 55%, transparent);
+}
+input[type="range"].slider-warm::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, #f2a541 var(--fill, 0%), var(--color-line) var(--fill, 0%));
+}
+input[type="range"].slider-warm::-moz-range-progress {
+  background: #f2a541;
+}

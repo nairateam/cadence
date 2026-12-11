@@ -13,6 +13,7 @@ import type { Book } from "@/lib/types";
 import { usePlayer } from "@/components/PlayerProvider";
 import { useConverter } from "@/components/ConverterProvider";
 import { Cover, EqIcon, IconButton, ProgressBar, Spinner, TabBar, cx } from "@/components/ui";
+import { GoalCard } from "@/components/GoalCard";
 
 function timeLeft(book: Book) {
   const total = book.status === "ready" && book.durationSec ? book.durationSec : estimateSeconds(book.chapters, book.options);
@@ -108,6 +109,8 @@ export default function LibraryPage() {
           </div>
           <IconButton icon={query === null ? Search : X} label="Search" onClick={() => setQuery(query === null ? "" : null)} />
         </header>
+
+        {query === null && <GoalCard />}
 
         {query !== null && (
           <input

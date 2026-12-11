@@ -16,11 +16,23 @@ import {
   Play,
   RotateCcw,
   Search,
+  Sun,
+  SunMedium,
   Type,
 } from "lucide-react";
 import { useBook, useBookId } from "@/lib/hooks";
 import { updateBook } from "@/lib/db";
-import { READER_FONTS, READER_THEMES, useReaderPrefs, type ReaderFont, type ReaderTheme } from "@/lib/prefs";
+import {
+  READER_FONTS,
+  READER_THEMES,
+  useReaderPrefs,
+  type PageTransition,
+  type ReaderFont,
+  type ReaderLayout,
+  type ReaderTheme,
+} from "@/lib/prefs";
+import { playPageTurn } from "@/lib/sound";
+import { useReadingTimer } from "@/lib/goal";
 import { chapterLabel, CHARS_PER_SEC, fmtClock, fmtDuration, fmtRate, sentenceAt, splitSentences } from "@/lib/text";
 import { NARRATORS, engineOf } from "@/lib/voices";
 import {
@@ -105,6 +117,10 @@ function Reader({ book }: { book: Book }) {
   const [toast, setToast] = useState<{ msg: string; id: number } | null>(null);
   const lastUserMove = useRef(0);
   const articleRef = useRef<HTMLElement>(null);
+  /** holds the snapshot of the page being turned away */
+  const overlayRef = useRef<HTMLDivElement>(null);
+  /** the next page change skips the strip's slide (opening, re-layout, other turn styles) */
+  const instantTurn = useRef(true);
 
   // Pages
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -126,6 +142,8 @@ function Reader({ book }: { book: Book }) {
     setToast({ msg, id });
     setTimeout(() => setToast((t) => (t?.id === id ? null : t)), 2200);
   }, []);
+
+  useReadingTimer(listeningHere && player.playing, () => showToast("Today’s reading goal reached. Well done!"));
 
   const goChapter = useCallback((c: number, opts: { para?: number; atEnd?: boolean; flash?: TextRange } = {}) => {
     setView((v) => ({ chapter: c, para: opts.para ?? -1, atEnd: opts.atEnd, flash: opts.flash, nonce: v.nonce + 1 }));
@@ -226,6 +244,7 @@ function Reader({ book }: { book: Book }) {
     }
     // Measuring layout and syncing state to it is what a layout effect is for.
     setPages(total);
+    instantTurn.current = true;
     setPage(Math.min(total - 1, target));
   }, [paged, box.w, box.h, view, prefs.size, prefs.font, fontsTick, pageOf]);
 
@@ -233,8 +252,11 @@ function Reader({ book }: { book: Book }) {
   useLayoutEffect(() => {
     const col = columnsRef.current;
     if (!paged || !col) return;
+    // Slide moves the strip itself; the other styles animate a snapshot of the old page instead.
+    col.style.transition = instantTurn.current || prefs.transition !== "slide" ? "none" : "";
+    instantTurn.current = false;
     col.style.transform = `translateX(${-page * box.w}px)`;
-  }, [page, box.w, paged]);
+  }, [page, box.w, paged, prefs.transition]);
 
   // The first paragraph on the page is your reading position.
   useEffect(() => {
@@ -253,16 +275,38 @@ function Reader({ book }: { book: Book }) {
     return () => clearTimeout(t);
   }, [paged, page, pages, chapter, book.id, pageOf]);
 
+  /** A copy of the visible page, laid over the real one so it can be animated away. */
+  const snapshotPage = useCallback(() => {
+    const col = columnsRef.current;
+    const layer = overlayRef.current;
+    if (!col || !layer) return null;
+    const sheet = document.createElement("div");
+    sheet.className = "turn-sheet";
+    sheet.style.background = theme.bg;
+    const copy = col.cloneNode(true) as HTMLElement;
+    copy.style.transition = "none";
+    // The copy must not answer to the real page's ids and markers.
+    for (const el of copy.querySelectorAll("[id],[data-para],[data-ptext],[data-end],[data-hl]")) {
+      for (const a of ["id", "data-para", "data-ptext", "data-end", "data-hl"]) el.removeAttribute(a);
+    }
+    sheet.appendChild(copy);
+    layer.appendChild(sheet);
+    return sheet;
+  }, [theme.bg]);
+
   const turn = useCallback(
     (dir: 1 | -1) => {
       lastUserMove.current = Date.now();
-      if (dir > 0) {
-        if (page < pages - 1) setPage(page + 1);
-        else if (chapter < lastChapter) goChapter(chapter + 1);
-      } else if (page > 0) setPage(page - 1);
-      else if (chapter > 0) goChapter(chapter - 1, { atEnd: true });
+      const withinChapter = dir > 0 ? page < pages - 1 : page > 0;
+      if (!withinChapter && !(dir > 0 ? chapter < lastChapter : chapter > 0)) return;
+      const style: PageTransition = prefersReducedMotion() && prefs.transition !== "none" ? "fade" : prefs.transition;
+      if (style !== "none" && (style !== "slide" || !withinChapter)) animateTurn(snapshotPage(), style, dir);
+      if (prefs.sound) playPageTurn();
+      if (withinChapter) setPage(page + dir);
+      else if (dir > 0) goChapter(chapter + 1);
+      else goChapter(chapter - 1, { atEnd: true });
     },
-    [page, pages, chapter, lastChapter, goChapter],
+    [page, pages, chapter, lastChapter, goChapter, prefs.transition, prefs.sound, snapshotPage],
   );
 
   useEffect(() => {
@@ -381,7 +425,7 @@ function Reader({ book }: { book: Book }) {
       col.style.transition = "none";
     }
     d.dx = dx;
-    col.style.transform = `translateX(${-page * box.w + dx}px)`;
+    if (prefs.transition === "slide") col.style.transform = `translateX(${-page * box.w + dx}px)`;
   };
   const onPointerEnd = () => {
     const d = drag.current;
@@ -482,7 +526,7 @@ function Reader({ book }: { book: Book }) {
   };
 
   const firstIsTitle = ch.paras[0]?.kind === "title";
-  const night = prefs.theme === "night";
+  const night = Boolean(theme.dark);
   const narrator = engineOf(book.options) === "device" ? "Your phone" : NARRATORS[book.options.voice].name;
   const highlight = panel?.kind === "highlight" ? (book.highlights ?? []).find((h) => h.id === panel.id) : undefined;
 
@@ -490,7 +534,7 @@ function Reader({ book }: { book: Book }) {
     <article
       ref={articleRef}
       key={chapter}
-      className={cx("reader-text", !paged && "fade-up px-7 pt-7 pb-56")}
+      className={cx("reader-text", !paged && "px-7 pt-7 pb-56", !paged && prefs.transition !== "none" && "fade-up")}
       style={{ fontFamily: READER_FONTS[prefs.font].css, fontSize: prefs.size, lineHeight: 1.62 }}
     >
       <header className="pb-2" style={{ fontSize: 16, marginBottom: prefs.size * 1.1, breakAfter: "avoid" }}>
@@ -532,7 +576,10 @@ function Reader({ book }: { book: Book }) {
         {chapter < lastChapter ? (
           <button
             type="button"
-            onClick={() => goChapter(chapter + 1)}
+            onClick={() => {
+              if (!paged && prefs.sound) playPageTurn();
+              goChapter(chapter + 1);
+            }}
             className="press flex items-center justify-between gap-4 rounded-[20px] border p-5 text-left"
             style={{ borderColor: theme.line }}
           >
@@ -644,7 +691,23 @@ function Reader({ book }: { book: Book }) {
       {panel?.kind === "search" && (
         <SearchPanel book={book} onClose={() => setPanel(null)} onGo={(hit) => goChapter(hit.chapter, { para: hit.para, flash: hit })} />
       )}
+      <Sheet open={!prefs.layoutChosen && !panel} onClose={() => setPrefs({ layoutChosen: true })}>
+        <div className="flex flex-col gap-4 pb-4">
+          <div>
+            <h2 className="font-serif text-[22px] font-semibold">How do you like to read?</h2>
+            <p className="mt-1 text-sm text-ink-2">You can change this any time under Aa.</p>
+          </div>
+          <ModePicker value={prefs.layout} onChange={(layout) => setPrefs({ layout, layoutChosen: true })} />
+        </div>
+      </Sheet>
       {selectionBar}
+      {prefs.warmth > 0 && (
+        <div
+          aria-hidden
+          className="pointer-events-none fixed inset-0 z-40 mx-auto max-w-[440px]"
+          style={{ backgroundColor: `rgb(255 150 40 / ${(prefs.warmth / 100) * 0.26})`, mixBlendMode: "multiply" }}
+        />
+      )}
       {toast && (
         <div className="pointer-events-none fixed inset-x-0 top-[max(env(safe-area-inset-top),12px)] z-[60] mx-auto flex max-w-[440px] justify-center px-4">
           <span key={toast.id} className="fade-up rounded-full bg-night px-4 py-2 text-[13px] font-medium text-paper shadow-lg">
@@ -682,6 +745,7 @@ function Reader({ book }: { book: Book }) {
           >
             {article}
           </div>
+          <div ref={overlayRef} aria-hidden className="pointer-events-none absolute inset-0 z-10" />
         </div>
         <footer className="pb-safe flex flex-col gap-2.5 px-7 pt-2.5">
           <div className="relative h-[3px] rounded-full" style={{ background: theme.line }}>
@@ -738,6 +802,86 @@ function Reader({ book }: { book: Book }) {
       </div>
       {sheets}
     </main>
+  );
+}
+
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** Animates the snapshot of the old page away: curling over like paper, sliding or fading. */
+function animateTurn(sheet: HTMLElement | null, style: PageTransition, dir: 1 | -1) {
+  if (!sheet) return;
+  const ease = "cubic-bezier(0.32, 0.72, 0.24, 1)";
+  let anim: Animation;
+  if (style === "fade") {
+    anim = sheet.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 280, easing: "ease-out", fill: "forwards" });
+  } else if (style === "slide") {
+    anim = sheet.animate([{ transform: "translateX(0)" }, { transform: `translateX(${dir > 0 ? -100 : 100}%)` }], {
+      duration: 320,
+      easing: ease,
+      fill: "forwards",
+    });
+  } else {
+    // Curl: the page swings away about its spine, its face darkening as it turns.
+    sheet.style.transformOrigin = dir > 0 ? "left center" : "right center";
+    const shade = document.createElement("div");
+    shade.className = dir > 0 ? "turn-shade" : "turn-shade turn-shade-back";
+    sheet.appendChild(shade);
+    shade.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, easing: "ease-in", fill: "forwards" });
+    anim = sheet.animate(
+      [
+        { transform: "perspective(1600px) rotateY(0deg)", boxShadow: "0 0 0 rgb(0 0 0 / 0)" },
+        {
+          transform: `perspective(1600px) rotateY(${dir > 0 ? -95 : 95}deg)`,
+          boxShadow: `${dir > 0 ? -28 : 28}px 0 40px rgb(0 0 0 / 0.22)`,
+        },
+      ],
+      { duration: 600, easing: ease, fill: "forwards" },
+    );
+  }
+  anim.finished.then(() => sheet.remove()).catch(() => sheet.remove());
+}
+
+function ModePicker({ value, onChange }: { value: ReaderLayout; onChange: (v: ReaderLayout) => void }) {
+  const options: { id: ReaderLayout; name: string; sub: string }[] = [
+    { id: "scroll", name: "Vertical", sub: "Scroll through each chapter" },
+    { id: "pages", name: "Horizontal", sub: "Turn pages like a book" },
+  ];
+  return (
+    <div className="grid grid-cols-2 gap-2.5" role="radiogroup" aria-label="Reading mode">
+      {options.map((o) => {
+        const on = value === o.id;
+        return (
+          <button
+            key={o.id}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            onClick={() => onChange(o.id)}
+            className={cx(
+              "press flex flex-col gap-2.5 rounded-2xl p-3 text-left",
+              on ? "bg-accent-soft ring-[1.5px] ring-accent" : "bg-paper ring-1 ring-line",
+            )}
+          >
+            <span className={cx("flex h-16 gap-1.5 rounded-[10px] bg-surface p-2", o.id === "scroll" ? "flex-col" : "flex-row")}>
+              {o.id === "scroll"
+                ? Array.from({ length: 6 }, (_, i) => <span key={i} className="h-1 shrink-0 rounded-full bg-[#D9D2C5]" />)
+                : [0, 1].map((p) => (
+                    <span key={p} className={cx("flex flex-1 flex-col gap-1 rounded-[4px] border border-line p-1.5", p === 1 && "bg-paper")}>
+                      {Array.from({ length: 4 }, (_, i) => (
+                        <span key={i} className="h-[3px] rounded-full bg-[#D9D2C5]" />
+                      ))}
+                    </span>
+                  ))}
+            </span>
+            <span>
+              <span className={cx("block text-sm font-bold", on ? "text-accent" : "text-ink")}>{o.name}</span>
+              <span className="block text-[11px] text-ink-2">{o.sub}</span>
+            </span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -925,17 +1069,31 @@ function ReaderSettings({
   setPrefs: ReturnType<typeof useReaderPrefs>[1];
 }) {
   const fill = ((prefs.size - 15) / (26 - 15)) * 100;
+  const paged = prefs.layout === "pages";
+  // Scrolling has no pages to turn, so only the chapter change can fade.
+  const transitions: { value: PageTransition; label: string }[] = paged
+    ? [
+        { value: "curl", label: "Curl" },
+        { value: "slide", label: "Slide" },
+        { value: "fade", label: "Fade" },
+        { value: "none", label: "None" },
+      ]
+    : [
+        { value: "fade", label: "Fade" },
+        { value: "none", label: "None" },
+      ];
+  const transition = transitions.some((t) => t.value === prefs.transition) ? prefs.transition : "fade";
   return (
     <div className="flex flex-col gap-[22px] pb-4">
       <h2 className="font-serif text-[22px] font-semibold">Reading</h2>
-      <Segmented
-        value={prefs.layout}
-        onChange={(v) => setPrefs({ layout: v })}
-        options={[
-          { value: "pages", label: "Turn pages" },
-          { value: "scroll", label: "Scroll" },
-        ]}
-      />
+      <div className="flex flex-col gap-2.5">
+        <h3 className="text-xs font-semibold text-ink-2">Mode</h3>
+        <ModePicker value={prefs.layout} onChange={(layout) => setPrefs({ layout, layoutChosen: true })} />
+      </div>
+      <div className="flex flex-col gap-2.5">
+        <h3 className="text-xs font-semibold text-ink-2">{paged ? "Page turn" : "Between chapters"}</h3>
+        <Segmented value={transition} onChange={(v) => setPrefs({ transition: v })} options={transitions} />
+      </div>
       <div className="flex items-center gap-3.5">
         <span className="font-serif text-sm text-ink-2">A</span>
         <input
@@ -976,27 +1134,45 @@ function ReaderSettings({
         </div>
       </div>
       <div className="flex flex-col gap-2.5">
-        <h3 className="text-xs font-semibold text-ink-2">Page</h3>
-        <div className="flex gap-2">
+        <h3 className="text-xs font-semibold text-ink-2">Page colour</h3>
+        <div className="grid grid-cols-6 gap-1.5">
           {(Object.keys(READER_THEMES) as ReaderTheme[]).map((t) => (
             <button
               key={t}
               type="button"
               onClick={() => setPrefs({ theme: t })}
-              className={cx("press h-11 flex-1 rounded-full text-xs font-semibold", prefs.theme === t ? "ring-2 ring-ink" : "ring-1 ring-ink/15")}
+              aria-pressed={prefs.theme === t}
+              className={cx("press h-12 rounded-[14px] text-[11px] font-semibold", prefs.theme === t ? "ring-2 ring-ink" : "ring-1 ring-ink/15")}
               style={{ background: READER_THEMES[t].bg, color: READER_THEMES[t].fg }}
             >
               {READER_THEMES[t].label}
             </button>
           ))}
         </div>
+        <div className="flex items-center gap-3 pt-1">
+          <Sun size={16} className="shrink-0 text-ink-3" />
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={prefs.warmth}
+            onChange={(e) => setPrefs({ warmth: Number(e.target.value) })}
+            className="slider slider-warm"
+            style={{ ["--fill" as string]: `${prefs.warmth}%` }}
+            aria-label="Warmth"
+          />
+          <SunMedium size={18} className="shrink-0 text-amber" />
+        </div>
+        <p className="-mt-1 text-[11px] text-ink-3">Warmth tints any page colour amber, easier on the eyes at night.</p>
       </div>
       <div>
         {[
+          { k: "sound" as const, label: "Page-turn sound", hint: "A soft paper rustle as you turn" },
           { k: "follow" as const, label: "Follow the narrator", hint: "Highlight & turn pages while listening" },
           { k: "focus" as const, label: "Focus mode", hint: "Fade paragraphs you’ve passed" },
         ].map((t, i) => (
-          <div key={t.k} className={cx("flex items-center gap-3 py-2.5", i === 0 && "border-b border-line")}>
+          <div key={t.k} className={cx("flex items-center gap-3 py-2.5", i < 2 && "border-b border-line")}>
             <div className="flex-1">
               <p className="text-sm font-medium">{t.label}</p>
               <p className="text-xs text-ink-2">{t.hint}</p>

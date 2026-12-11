@@ -26,6 +26,7 @@ import { fmtClock, fmtDuration, fmtRate, sentenceAt, spokenIndexes, splitSentenc
 import { ENGINES, NARRATORS, engineOf } from "@/lib/voices";
 import type { Book } from "@/lib/types";
 import { usePlayer, type PlayerState } from "@/components/PlayerProvider";
+import { useReadingTimer } from "@/lib/goal";
 import { Cover, EqIcon, IconButton, Sheet, Spinner, Waveform, cx } from "@/components/ui";
 import { NotFound } from "@/components/NotFound";
 
@@ -53,6 +54,8 @@ export default function ListenPage() {
   const book = useBook(id);
   const router = useRouter();
   const player = usePlayer();
+  // Listening counts towards the daily reading goal.
+  useReadingTimer(player.playing, () => undefined);
   const [sheet, setSheet] = useState<"chapters" | "voice" | "more" | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
