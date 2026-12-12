@@ -1,6 +1,6 @@
 // Cadence offline support: the app shell is cached so it opens without a connection.
 // Books and audio live in IndexedDB and don't go through here.
-const CACHE = "cadence-v3";
+const CACHE = "cadence-v4";
 // The voice engine files are pinned to a package version, so they never change in place.
 const ENGINE_CACHE = "cadence-engine-v1";
 const ROUTES = ["/", "/read", "/listen", "/setup", "/review", "/converting", "/notebook", "/settings"];
@@ -49,17 +49,36 @@ async function cacheFirst(request, cacheName = CACHE) {
   return res;
 }
 
+/** How long to wait for the network before showing the saved copy (a weak signal is worse than none). */
+const NETWORK_TIMEOUT = 1500;
+
+async function cached(request, fallbackPath) {
+  const url = new URL(request.url);
+  return (
+    (await caches.match(request, { ignoreSearch: true })) ||
+    (await caches.match(url.pathname, { ignoreSearch: true })) ||
+    (fallbackPath && (await caches.match(fallbackPath))) ||
+    undefined
+  );
+}
+
+/**
+ * Fresh from the network when it answers quickly; otherwise the saved copy, while the network
+ * request carries on in the background and refreshes the cache for next time.
+ */
 async function networkFirst(request, fallbackPath) {
-  try {
-    const res = await fetch(request);
-    if (res.ok) (await caches.open(CACHE)).put(request, res.clone());
+  const network = fetch(request).then(async (res) => {
+    if (res.ok) await (await caches.open(CACHE)).put(request, res.clone());
     return res;
+  });
+  const timeout = new Promise((resolve) => setTimeout(resolve, NETWORK_TIMEOUT));
+  try {
+    const first = await Promise.race([network, timeout]);
+    if (first) return first;
+    // Too slow: answer from the cache if we can, else keep waiting for the network.
+    return (await cached(request, fallbackPath)) || (await network);
   } catch {
-    const url = new URL(request.url);
-    const hit =
-      (await caches.match(request, { ignoreSearch: true })) ||
-      (await caches.match(url.pathname, { ignoreSearch: true })) ||
-      (fallbackPath && (await caches.match(fallbackPath)));
+    const hit = await cached(request, fallbackPath);
     if (hit) return hit;
     throw new Error("offline");
   }

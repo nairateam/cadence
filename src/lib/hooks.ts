@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import { getBook, getBooks, onBooksChanged } from "./db";
 import type { Book, Engine } from "./types";
@@ -51,4 +51,18 @@ export function useVoiceReady(engine: Engine = "openai") {
   if (engine === "kokoro") return true;
   if (engine === "device") return hasDeviceVoice();
   return Boolean(key) || TTS_MOCK;
+}
+
+const subscribeOnline = (cb: () => void) => {
+  window.addEventListener("online", cb);
+  window.addEventListener("offline", cb);
+  return () => {
+    window.removeEventListener("online", cb);
+    window.removeEventListener("offline", cb);
+  };
+};
+
+/** Whether the device reports a network connection. */
+export function useOnline() {
+  return useSyncExternalStore(subscribeOnline, () => navigator.onLine, () => true);
 }

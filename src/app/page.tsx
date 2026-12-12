@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AudioLines, BookOpen, CircleAlert, FileUp, Headphones, Play, Search, Trash2, X } from "lucide-react";
-import { useBooks } from "@/lib/hooks";
+import { AudioLines, BookOpen, CircleAlert, FileUp, Headphones, Play, Search, Trash2, X, WifiOff } from "lucide-react";
+import { useBooks, useOnline } from "@/lib/hooks";
 import { deleteBook, putBook } from "@/lib/db";
 import { NoTextError, parsePdf } from "@/lib/pdf";
 import { bookProgress, newBook } from "@/lib/books";
@@ -22,6 +22,7 @@ function timeLeft(book: Book) {
 
 export default function LibraryPage() {
   const books = useBooks();
+  const online = useOnline();
   const router = useRouter();
   const player = usePlayer();
   const converter = useConverter();
@@ -104,11 +105,21 @@ export default function LibraryPage() {
       <div className="flex flex-col gap-7 px-5 pt-2">
         <header className="flex items-end justify-between gap-3">
           <div>
-            <p className="text-[13px] text-ink-2">{greeting()}</p>
+            {/* Depends on the time of day, so it differs from the copy saved at build time. */}
+            <p className="text-[13px] text-ink-2" suppressHydrationWarning>
+              {greeting()}
+            </p>
             <h1 className="font-serif text-[34px] leading-tight font-semibold tracking-[-0.02em]">Library</h1>
           </div>
           <IconButton icon={query === null ? Search : X} label="Search" onClick={() => setQuery(query === null ? "" : null)} />
         </header>
+
+        {!online && (
+          <p className="fade-up -mt-3 flex items-center gap-2 rounded-2xl bg-well px-3.5 py-2.5 text-[13px] leading-snug text-ink-2">
+            <WifiOff size={15} className="shrink-0" />
+            You’re offline. Your books, notes and recorded audio all still work.
+          </p>
+        )}
 
         {query === null && <GoalCard />}
 

@@ -34,7 +34,7 @@ On-device recording is slower than real time on most phones, so a long book reco
 3. Optional: in **Settings**, download the free voice now (on Wi-Fi), or paste an OpenAI key.
 4. Import a PDF from the Library — or share one into Cadence from Files, WhatsApp, Gmail or Drive.
 
-Once installed, the app opens offline and recorded books play without a connection. Audio keeps playing with the screen off, with controls on the lock screen.
+Once installed (and opened online once after each update), the app works fully offline: the library, reading, page turns, highlights, notes, search, the notebook, importing new PDFs, recorded audio, and recording with the free on-device voice once its model is downloaded. Only a few things need a connection: looking up a word for the first time (words you have looked up stay available), the first download of the on-device voice, and OpenAI narration. On a weak signal the app shows its saved copy after 1.5 s rather than waiting. Audio keeps playing with the screen off, with controls on the lock screen.
 
 ## Deploy to Vercel
 
